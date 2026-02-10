@@ -10,15 +10,17 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.patches import ConnectionPatch
 import os
-from modules.segmentation import segment_image
-from modules.depthpromodule import depth,unidepths
-from modules.geometry import get_exif_focal_length
+from cyws360.segmentation import segment_image
+from cyws360.depthpromodule import depth,unidepths
+from cyws360.geometry import get_exif_focal_length
 from torchvision.utils import save_image
 import pickle
 import json
 from pathlib import Path
 from datetime import datetime
 import pandas as pd
+
+
 def create_batch_from_metadata(metadata):
     list_of_items = metadata["batch"]
     batch = {}
@@ -60,20 +62,25 @@ def create_batch_from_metadata(metadata):
     _sanity_test_batch(batch, list_of_items)
     return batch
 
+
 def read_image_as_pilrgb(path_to_image):
     assert path_to_image is not None
     with open(path_to_image, "rb") as file:
         pil_image = Image.open(file).convert("RGB")
     return pil_image
+
+
 def read_image_as_tensor(pil_image):
     image_as_tensor = pil_to_tensor(pil_image).float()
     return image_as_tensor
+
 
 def read_depth_as_tensor(path_to_depth):
     assert path_to_depth is not None
     if ".tiff" in path_to_depth:
         return _read_depth_from_tiff(path_to_depth)
     return _read_depth_from_png(path_to_depth)
+
 
 @torch.no_grad()
 def fill_in_the_missing_information(batch,correspondence_extractor,output_dir,depthpro,unidepth,image_processor=None,model=None,depth_predictor=None,use_mask=True):
@@ -144,6 +151,7 @@ def normalise_image(img_as_tensor):
     img = imagenet_normalisation(img)
     return img.squeeze()
 
+
 def undo_imagenet_normalization(image_as_tensor):
     """
     Undo the imagenet normalization.
@@ -153,10 +161,12 @@ def undo_imagenet_normalization(image_as_tensor):
     image_as_tensor = image_as_tensor * std + mean
     return image_as_tensor
 
+
 def convert_kornia_transformation_matrix_to_normalised_coordinates(matrix, original_hw, new_hw):
     scale_up = torch.Tensor([[original_hw[1], 0, 0], [0, original_hw[0], 0], [0, 0, 1]])
     scale_down = torch.Tensor([[1 / new_hw[1], 0, 0], [0, 1 / new_hw[0], 0], [0, 0, 1]])
     return scale_down @ matrix @ scale_up
+
 
 def _read_depth_from_png(path_to_depth):
     with open(path_to_depth, "rb") as file:
@@ -166,12 +176,14 @@ def _read_depth_from_png(path_to_depth):
         image_as_tensor = image_as_tensor.squeeze(0)
     return image_as_tensor
 
+
 def _read_depth_from_tiff(path_to_depth):
     filename = epath.Path(path_to_depth)
     img = imageio.imread(filename.read_bytes(), format="tiff")
     if img.ndim == 2:
         img = img[:, :, None]
     return K.image_to_tensor(img).float().squeeze()
+
 
 def visualise_predictions(
     left_image,
@@ -244,6 +256,8 @@ def visualise_predictions(
     plot[1].axis("off")
     figure.savefig(save_path, bbox_inches="tight")
     plt.close(figure)
+
+
 def filter_bboxes_by_mask_overlap(bboxes, mask,scores, threshold=0.3):
     filtered_bboxes = []
     filtered_scores = []
@@ -268,14 +282,15 @@ def filter_bboxes_by_mask_overlap(bboxes, mask,scores, threshold=0.3):
             
     if len(filtered_bboxes) == 0:
         return np.empty((0,5)), np.empty((0,))
-    
+
     return np.array(filtered_bboxes), np.array(filtered_scores)
+
 
 def plot_correspondences(source_image, target_image, source_points, target_points, save_path="./correspondences.png"):
     """
     Helper function to plot correspondences.
     """
-    fig, axarr = plt.subplots(1,2)
+    fig, axarr = plt.subplots(1, 2)
     if torch.is_tensor(source_image):
         source_image = K.tensor_to_image(source_image)
     if torch.is_tensor(target_image):
@@ -299,6 +314,7 @@ def plot_correspondences(source_image, target_image, source_points, target_point
     axarr[0].axis("off")
     axarr[1].axis("off")
     plt.savefig(save_path, bbox_inches="tight")
+
 
 def _sanity_test_batch(batch, list_of_items):
     keys_and_their_existance = [
@@ -467,31 +483,30 @@ def prepare_batch_for_model(batch, output_dir="batch_outputs", batch_id=None):
             "img_shape": (224, 224),
             "ori_shape": (original_h, original_w),
             "pad_shape": (224, 224),
-            "scale_factor": (224.0/original_h, 224.0/original_w),
+            "scale_factor": (224.0 / original_h, 224.0/original_w),
             "border": np.array([0, 0, 0, 0]),
-            "batch_input_shape": (224, 224),
+            "batch_input_shape": (224, 224)
         }
         batch["query_metadata"].append(metadata)
-    
+
     # Save metadata
     save_metadata(batch["query_metadata"], batch_output_dir / "query_metadata.json")
-    
+
     # Create and save tracking DataFrame
     df = pd.DataFrame(tracking_data)
-    
+
     # Add batch-level information
     for i, row in df.iterrows():
         df.at[i, "stacked_image1_path"] = str(batch_output_dir / "stacked_image1.pt")
         df.at[i, "stacked_image2_path"] = str(batch_output_dir / "stacked_image2.pt")
         df.at[i, "query_metadata_path"] = str(batch_output_dir / "query_metadata.json")
-    
+
     # Save tracking CSV
     csv_path = batch_output_dir / f"batch_{batch_id}_tracking.csv"
     df.to_csv(csv_path, index=False)
-    
+
     print(f"Batch {batch_id} processed and saved to {batch_output_dir}")
     print(f"Tracking CSV saved to {csv_path}")
-    
     return batch
 
 
@@ -527,6 +542,8 @@ def save_metadata(metadata, filepath):
     
     with open(filepath, 'w') as f:
         json.dump(converted_metadata, f, indent=2)
+
+
 def save_occlusion_masks(occlusion_mask_1, occlusion_mask_2, occlusion_mask_1_filtered, occlusion_mask_2_filtered,
                         combined_mask_1, combined_mask_2,orig_vis1,orig_vis2,visibility1,visibility2, final_visibility1, final_visibility2,
                         d1_to2, d2_to1, depth1_orig_masked, depth2_orig_masked,

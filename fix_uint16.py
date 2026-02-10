@@ -3,6 +3,7 @@ import numpy as np
 import torch
 from torchvision.transforms.functional import pil_to_tensor as original_pil_to_tensor
 
+
 def fixed_pil_to_tensor(pic):
     """Fixed version that handles uint16 and other types"""
     print(f"PIL image mode: {pic.mode}, size: {pic.size}")

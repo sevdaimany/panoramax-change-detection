@@ -1,26 +1,26 @@
 import yaml
 from easydict import EasyDict
-import fix_uint16
-from modules.model import Model
+from cyws360.model import Model
 from utils import create_batch_from_metadata, fill_in_the_missing_information, prepare_batch_for_model, visualise_predictions, plot_correspondences, undo_imagenet_normalization
-from modules.correspondence_extractor import CorrespondenceExtractor
+from cyws360.correspondence_extractor import CorrespondenceExtractor
 import torch
-from modules.geometry import remove_bboxes_with_area_less_than, suppress_overlapping_bboxes, get_height_width,load_annotations_for_image
-from modules.model import extract_single_bbox_result
-from modules.eval2 import evaluate_model_predictions,visualise_predictions_with_ground_truth,visualise_predictions
+from cyws360.geometry import remove_bboxes_with_area_less_than, suppress_overlapping_bboxes
+from cyws360.model import extract_single_bbox_result
+from cyws360.eval2 import evaluate_model_predictions,visualise_predictions_with_ground_truth,visualise_predictions
 import numpy as np
 import random
 import os
-from torch.hub import load_state_dict_from_url
 from transformers import DepthProImageProcessorFast, DepthProForDepthEstimation
 from unidepth.models import UniDepthV2
 print("finished importing")
+
 
 def set_seed(seed=42):
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     np.random.seed(seed)
     random.seed(seed)
+
 
 def main(
     config_file: str = "config.yml",
@@ -166,11 +166,13 @@ def main(
     
     return None
 
+
 def get_easy_dict_from_yaml_file(path_to_yaml_file):
     """Reads a yaml and returns it as an easy dict."""
     with open(path_to_yaml_file, "r") as stream:
         yaml_file = yaml.safe_load(stream)
     return EasyDict(yaml_file)
+
 
 if __name__ == "__main__":
     from jsonargparse import CLI

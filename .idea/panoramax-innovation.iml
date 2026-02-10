@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/src/cyws360" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/src/vendor/RoMa/romatch" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/src/vendor/SuperGluePretrainedNetwork" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/src/vendor/UniDepth/unidepth" isTestSource="false" />
+    </content>
+    <orderEntry type="jdk" jdkName="Remote /var/data/anaconda/envs/cyws3d (sftp://skhelifi@HP-2007S005.ign.fr:22null)" jdkType="Python SDK" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+  <component name="PyDocumentationSettings">
+    <option name="format" value="PLAIN" />
+    <option name="myDocStringFormat" value="Plain" />
+  </component>
+</module>

@@ -5,14 +5,13 @@ import imageio.v2 as imageio
 import kornia as K
 import numpy as np
 import torch
-import torch.nn as nn
 from einops import rearrange
 from etils import epath
 from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms.functional import pil_to_tensor
-from tqdm import tqdm
 from torchvision.ops import masks_to_boxes
+
 
 class KC3D(Dataset):
     def __init__(self, path_to_dataset, use_ground_truth_registration):
@@ -116,7 +115,7 @@ class KC3D(Dataset):
 
 if __name__ == "__main__":
     from torch.utils.data import DataLoader
-    from modules.registeration_module import FeatureRegisterationModule
+    from src.modules.registeration_module import FeatureRegisterationModule
     dataset = KC3D(path_to_dataset="path_to_dataset", use_ground_truth_registration=True)
     import matplotlib.pyplot as plt
 

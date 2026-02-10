@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cyws360"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+  "shapely"
+]
+
+[tool.setuptools]
+package-dir = { "" = "src", "romatch" = "src/vendor/RoMa/romatch", "unidepth" = "src/vendor/UniDepth/unidepth", "SuperGluePretrainedNetwork" = "src/vendor/SuperGluePretrainedNetwork" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = [
+  "cyws360*",
+  "romatch*",
+  "unidepth*",
+  "SuperGluePretrainedNetwork*"
+]
+exclude = ["vendor*"]
