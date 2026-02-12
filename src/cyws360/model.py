@@ -11,7 +11,7 @@ import torch.nn.modules.utils as nn_utils
 from easydict import EasyDict
 from loguru import logger as L
 from mmdet.models.dense_heads.centernet_head import CenterNetHead
-from segmentation_models_pytorch.decoders.unet.model import UnetDecoder
+from cyws360.unet import UnetDecoder
 from einops import rearrange
 
 from cyws360.building_blocks import DownSamplingBlock, FeatureFusionBlock, Sequence2SpatialBlock
@@ -34,8 +34,8 @@ class Model(nn.Module):
             use_batchnorm=True,
             center=False,
             attention_type="scse",
-            num_coam_layers=0,
-            return_features=False,
+            # num_coam_layers=0,
+            # return_features=False,
         )
         self.feature_fusion_block = FeatureFusionBlock(input_dims=64 + 768, hidden_dims=256, output_dims=64, output_resolution=[224,224])
         self.centernet_head = CenterNetHead(
@@ -69,14 +69,15 @@ class Model(nn.Module):
         image2_dino_features = self.feature_backbone(batch["image2"])
         image1_last_layer = self.bicubic_resize(image1_dino_features[-1])
         image2_last_layer = self.bicubic_resize(image2_dino_features[-1])
-        image1_encoded_features = [[], image1_last_layer]
-        image2_encoded_features = [[], image2_last_layer]
+        image1_encoded_features = [image1_last_layer]
+        image2_encoded_features = [image2_last_layer]
         for layer in self.unet_encoder:
             image1_encoded_features.append(layer(image1_encoded_features[-1]))
             image2_encoded_features.append(layer(image2_encoded_features[-1]))
-        for i in range(len(self.unet_encoder)+1):
-            image1_encoded_features[i + 1], image2_encoded_features[i + 1] = self.registeration_module(
-                batch, image1_encoded_features[i + 1], image2_encoded_features[i + 1]
+
+        for i in range(len(image1_encoded_features)):
+            image1_encoded_features[i], image2_encoded_features[i] = self.registeration_module(
+                batch, image1_encoded_features[i], image2_encoded_features[i]
             )
         image1_decoded_features = self.unet_decoder(*image1_encoded_features)
         image2_decoded_features = self.unet_decoder(*image2_encoded_features)

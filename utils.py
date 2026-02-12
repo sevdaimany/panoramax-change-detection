@@ -83,44 +83,38 @@ def read_depth_as_tensor(path_to_depth):
 
 
 @torch.no_grad()
-def fill_in_the_missing_information(batch,correspondence_extractor,output_dir,depthpro,unidepth,image_processor=None,model=None,depth_predictor=None,use_mask=True):
-    j=0
+def fill_in_the_missing_information(batch,
+                                    correspondence_extractor,
+                                    output_dir,
+                                    # image_processor=None,
+                                    depth_predictor=None,
+                                    use_mask=True):
+
+    j = 0
     for i in range(len(batch["image1"])):
-        j+=1
+        j += 1
         if use_mask:
-            if batch['mask1'][i]==None and batch['mask2'][i]==None :
-                batch['mask1'][i]=segment_image(batch['image1'][i],output_dir,2*j)
-                batch['mask2'][i]=segment_image(batch['image2'][i],output_dir,2*j+1)
-        if batch['focale1'][i]==None:
-            batch['focale1'][i]=get_exif_focal_length(batch['image1'][i])
-        if batch['focale2'][i]==None:
-            batch['focale2'][i]=get_exif_focal_length(batch['image2'][i])
-        batch['image1'][i]=read_image_as_tensor(batch['image1'][i])
-        batch['image2'][i]=read_image_as_tensor(batch['image2'][i])
+            if batch['mask1'][i] == None and batch['mask2'][i] == None :
+                batch['mask1'][i] = segment_image(batch['image1'][i], output_dir, 2*j)
+                batch['mask2'][i] = segment_image(batch['image2'][i], output_dir, 2*j+1)
+        if batch['focale1'][i] == None:
+            batch['focale1'][i] = get_exif_focal_length(batch['image1'][i])
+        if batch['focale2'][i] == None:
+            batch['focale2'][i] = get_exif_focal_length(batch['image2'][i])
+        batch['image1'][i] = read_image_as_tensor(batch['image1'][i])
+        batch['image2'][i] = read_image_as_tensor(batch['image2'][i])
         if batch["registration_strategy"][i] == "3d":
             assert (batch["depth1"][i] is None) == (batch["depth2"][i] is None)
             if batch["depth1"][i] is None and batch["depth2"][i] is None:
-                if depthpro:
-                    batch["depth1"][i],_=depth(batch["image1"][i],image_processor,model)
-                    batch["depth2"][i],_=depth(batch["image2"][i],image_processor,model)
-                    depth1=batch["depth1"][i]
-                    depth2=batch["depth2"][i]
-                    batch["depth1"][i]=torch.from_numpy(batch["depth1"][i])
-                    batch["depth2"][i]=torch.from_numpy(batch["depth2"][i])
-                elif unidepth:
-                    batch["depth1"][i]=unidepths(batch["image1"][i],model)
-                    batch["depth2"][i]=unidepths(batch["image2"][i],model)
-                    depth1=batch["depth1"][i]
-                    depth2=batch["depth2"][i]
-                    batch["depth1"][i]=torch.from_numpy(batch["depth1"][i])
-                    batch["depth2"][i]=torch.from_numpy(batch["depth2"][i])
-                else:
-                    batch["depth1"][i] = depth_predictor.infer(batch["image1"][i].unsqueeze(0)).squeeze()
-                    batch["depth2"][i] = depth_predictor.infer(batch["image2"][i].unsqueeze(0)).squeeze()
-                    depth1=batch["depth1"][i].cpu().numpy()
-                    depth2=batch["depth2"][i].cpu().numpy()
-                batch['image1'][i]=batch['image1'][i]/255.0
-                batch['image2'][i]=batch['image2'][i]/255.0
+                batch["depth1"][i] = unidepths(batch["image1"][i], depth_predictor)
+                batch["depth2"][i] = unidepths(batch["image2"][i], depth_predictor)
+                depth1 = batch["depth1"][i]
+                depth2 = batch["depth2"][i]
+                batch["depth1"][i] = torch.from_numpy(batch["depth1"][i])
+                batch["depth2"][i] = torch.from_numpy(batch["depth2"][i])
+
+                batch['image1'][i] = batch['image1'][i]/255.0
+                batch['image2'][i] = batch['image2'][i]/255.0
                 plt.figure(figsize=(10, 5))
                 plt.subplot(1, 2, 1)
                 plt.imshow(depth1, cmap='magma_r')
@@ -139,8 +133,8 @@ def fill_in_the_missing_information(batch,correspondence_extractor,output_dir,de
                 plt.savefig(os.path.join(output_dir+'/depth', f'depth_maps_{i}.png'), bbox_inches='tight')
                 plt.close()
         else:
-            batch['image1'][i]=batch['image1'][i]/255.0
-            batch['image2'][i]=batch['image2'][i]/255.0
+            batch['image1'][i] = batch['image1'][i]/255.0
+            batch['image2'][i] = batch['image2'][i]/255.0
     batch = correspondence_extractor(batch)
     return batch
 

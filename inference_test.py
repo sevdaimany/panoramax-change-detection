@@ -24,46 +24,40 @@ def set_seed(seed=42):
 
 def main(
     config_file: str = "config.yml",
-    input_metadata: str = "input_metadata/inputdchan_ToutesPaires.yml",
+    input_metadata: str = "inputdchan_ToutesPaires.yml",
     output_dir='Resultats',
     load_weights_from: str = None,
     filter_predictions_with_area_under: int = 400,
     max_predictions_to_display: int = 5,
     seed: int = 42,
-    depthpro: bool = False,
     annotations_dir: str = "annotations",  
     evaluate_results: bool = True,  
     iou_thresholds: list = [0.1, 0.3, 0.5],
-    roma: bool = True,
     visualize_ground_truth: bool = True,
     intraclasse: bool = False,
-    unidepth=True,
     use_mask: bool = True
 ):
     
     configs = get_easy_dict_from_yaml_file(config_file)
     set_seed(seed)
-    model = Model(configs,intraclasse, load_weights_from=load_weights_from)
-    correspondence_extractor = CorrespondenceExtractor(roma)
+    model = Model(configs, intraclasse, load_weights_from=load_weights_from)
+    correspondence_extractor = CorrespondenceExtractor(roma=True)
 
-    depth_predictor = torch.hub.load("isl-org/ZoeDepth", "ZoeD_K", pretrained=True).eval()
+    # depth_predictor = torch.hub.load("isl-org/ZoeDepth", "ZoeD_K", pretrained=True).eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    if depthpro:
-        image_processor = DepthProImageProcessorFast.from_pretrained("apple/DepthPro-hf")
-        model_dpt = DepthProForDepthEstimation.from_pretrained("apple/DepthPro-hf").to(device)
-    elif unidepth:
-        type_ = "l"  # available types: s, b, l
-        name = f"unidepth-v2-vit{type_}14"
-        model_dpt = UniDepthV2.from_pretrained(f"lpiccinelli/{name}")
-        image_processor=None
-    else: #zoedepth
-        image_processor, model_dpt = None, None
+
+    type_ = "l"  # available types: s, b, l
+    name = f"unidepth-v2-vit{type_}14"
+    depth_predictor = UniDepthV2.from_pretrained(f"lpiccinelli/{name}")
+    image_processor = None
+
     
     os.makedirs(output_dir, exist_ok=True)
     batch_metadata = get_easy_dict_from_yaml_file(input_metadata)
     
     batch = create_batch_from_metadata(batch_metadata)
-    batch = fill_in_the_missing_information(batch,correspondence_extractor, output_dir, depthpro,unidepth ,image_processor, model_dpt, depth_predictor,use_mask)
+    batch = fill_in_the_missing_information(batch, correspondence_extractor, output_dir,
+                                            depth_predictor, use_mask)
     batch = prepare_batch_for_model(batch,output_dir=f'{output_dir}/batch_outputs')
 
     batch_image1_predicted_bboxes, batch_image2_predicted_bboxes = model.predict(batch)

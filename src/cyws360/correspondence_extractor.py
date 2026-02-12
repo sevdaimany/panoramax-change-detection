@@ -16,7 +16,7 @@ import cv2
 
 
 # Import conditionnel de RoMa pour éviter les importations circulaires
-"""
+
 def _import_roma():
     try:
         # Essayer différentes méthodes d'import
@@ -32,7 +32,7 @@ def _import_roma():
                 return roma_outdoor
             except ImportError:
                 raise ImportError("Impossible d'importer RoMa. Vérifiez l'installation et la structure du package.")
-"""
+
 
 class CorrespondenceExtractor(nn.Module):
     def __init__(self, roma=False, nms_radius=4, keypoint_threshold=0.005, max_keypoints=1024, 

@@ -3,7 +3,7 @@ Author: Luigi Piccinelli
 Licensed under the CC-BY NC 4.0 license (http://creativecommons.org/licenses/by-nc/4.0/)
 """
 
-from typing import Tuple
+from typing import Tuple, Union
 
 import torch
 from torch.nn import functional as F
@@ -253,7 +253,7 @@ def flat_interpolate(
 
 
 @torch.jit.script
-def dilate(image, kernel_size: int | tuple[int, int]):
+def dilate(image, kernel_size: Union[int, tuple[int, int]]):
     if isinstance(kernel_size, int):
         kernel_size = (kernel_size, kernel_size)
     device, dtype = image.device, image.dtype
@@ -269,7 +269,7 @@ def dilate(image, kernel_size: int | tuple[int, int]):
 
 
 @torch.jit.script
-def erode(image, kernel_size: int | tuple[int, int]):
+def erode(image, kernel_size: Union[int, tuple[int, int]]):
     if isinstance(kernel_size, int):
         kernel_size = (kernel_size, kernel_size)
     device, dtype = image.device, image.dtype

@@ -1,19 +1,14 @@
 channels:
-  - pytorch-3d
   - conda-forge
-depedencies:
-  - 'pytorch-gpu<=2.6'
+dependencies:
+  - 'pytorch-gpu=2.1'
   - albumentations
   - lightning
-  - mmcv
-  - mmdet
-  - mmengine
   - torchvisions
   - huggingface_hub
   - h5py
   - py-opencv
   - gradio
-  - pytorch3d
   - seaborn
   - matplotlib
   - datasets
