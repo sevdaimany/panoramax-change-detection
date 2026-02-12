@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import kornia as K
-from SuperGluePretrainedNetwork.models.matching import Matching
 from cyws360.geometry import transform_points, convert_image_coordinates_to_world, sample_depth_for_given_points
 import torch.nn.functional as F
 import numpy as np
@@ -35,8 +34,7 @@ def _import_roma():
 
 
 class CorrespondenceExtractor(nn.Module):
-    def __init__(self, roma=False, nms_radius=4, keypoint_threshold=0.005, max_keypoints=1024, 
-                 superglue="outdoor", sinkhorn_iterations=20, match_threshold=0.2, resize=640,use_magsac=True, magsac_confidence=0.99, magsac_max_iters=10000):
+    def __init__(self, roma=False, resize=640, use_magsac=True, magsac_confidence=0.99, magsac_max_iters=10000):
         super().__init__()
         
         self.use_roma = roma
@@ -44,52 +42,17 @@ class CorrespondenceExtractor(nn.Module):
         self.use_magsac = use_magsac
         self.magsac_confidence = magsac_confidence  
         self.magsac_max_iters = magsac_max_iters
-        # Initialiser SuperGlue/SuperPoint si roma=False
-        if not self.use_roma:
-            config = {
-                'superpoint': {
-                    'nms_radius': nms_radius,
-                    'keypoint_threshold': keypoint_threshold,
-                    'max_keypoints': max_keypoints
-                },
-                'superglue': {
-                    'weights': superglue,
-                    'sinkhorn_iterations': sinkhorn_iterations,
-                    'match_threshold': match_threshold,
-                }
-            }
-            self._matching = Matching(config).eval()
-        else:
-            self._matching = None
+        self._matching = None
         
         # Initialiser RoMa si roma=True (import différé)
-        if self.use_roma:
-            try:
-                roma_outdoor = _import_roma()
-                self.roma_model = roma_outdoor(device='cuda')
-                self.roma_model.eval()
-                print("RoMa initialisé avec succès")
-            except ImportError as e:
-                print(f"Erreur lors de l'import de RoMa: {e}")
-                print("Utilisation de SuperGlue à la place")
-                self.use_roma = False
-                self.roma_model = None
-                # Fallback vers SuperGlue
-                config = {
-                    'superpoint': {
-                        'nms_radius': nms_radius,
-                        'keypoint_threshold': keypoint_threshold,
-                        'max_keypoints': max_keypoints
-                    },
-                    'superglue': {
-                        'weights': superglue,
-                        'sinkhorn_iterations': sinkhorn_iterations,
-                        'match_threshold': match_threshold,
-                    }
-                }
-                self._matching = Matching(config).eval()
-        else:
-            self.roma_model = None
+        try:
+            roma_outdoor = _import_roma()
+            self.roma_model = roma_outdoor(device='cuda')
+            self.roma_model.eval()
+            print("RoMa initialized")
+        except ImportError as e:
+            print("Roma not initialized")
+            raise ImportError(e)
 
     @torch.no_grad()
     def forward(self, batch):
