@@ -233,10 +233,11 @@ def segment_image(img,out_dir,i,device='cuda',with_clahe=True):
             class_name = labelid2class[s["label_id"]]
             val = class2val[class_name]      # assign unique value
             mask = seg == s["id"]
-            instance_img[mask] = 1
+            instance_img[mask] = val
 
     # --- SAVE FINAL MASK ---
-    out_path = Path(out_dir) / f"mask{i}.png"
+    # out_path = Path(out_dir) / f"mask{i}.png"
+    out_path = os.path.join(out_dir, 'mask', f"mask{i}.png")
     #save_image(instance_img, out_path)
     Image.fromarray(instance_img.astype(np.uint8)).save(out_path)
     print(f"[INFO] Mask saved to {out_path} | shape={instance_img.shape}")
@@ -246,7 +247,8 @@ def segment_image(img,out_dir,i,device='cuda',with_clahe=True):
     plt.axis('off')
 
     # Sauvegarde
-    out_path = f"mask_overlay{i}.png"
-    plt.savefig(Path(out_dir) /out_path, bbox_inches='tight', pad_inches=0)
+    # out_path = f"mask_overlay{i}.png"
+    out_path = os.path.join(out_dir, 'mask', f"mask_overlay{i}.png")
+    plt.savefig(out_path, bbox_inches='tight', pad_inches=0)
     plt.close()
     return instance_img

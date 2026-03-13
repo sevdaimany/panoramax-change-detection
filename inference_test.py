@@ -53,6 +53,9 @@ def main(
 
     
     os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(os.path.join(output_dir, "correspondences"), exist_ok=True)
+    os.makedirs(os.path.join(output_dir, "prediction_vs_gt"), exist_ok=True)
+    os.makedirs(os.path.join(output_dir, "prediction_depthpro"), exist_ok=True)
     batch_metadata = get_easy_dict_from_yaml_file(input_metadata)
     
     batch = create_batch_from_metadata(batch_metadata)
@@ -74,7 +77,7 @@ def main(
             undo_imagenet_normalization(batch["image2"][i]), 
             batch["points1"][i], 
             batch["points2"][i], 
-            save_path=os.path.join(output_dir, f"correspondences_{i}.png")
+            save_path=os.path.join(output_dir, "correspondences", f"correspondences_{i}.png")
         )     
 
         # Initialize empty bounding boxes arrays
@@ -130,7 +133,7 @@ def main(
                 batch_metadata=batch_metadata,
                 image_pair_index=i,
                 annotations_dir=annotations_dir,
-                save_path=f"{output_dir}/prediction_vs_gt_{i}.png"
+                save_path=os.path.join(output_dir, "prediction_vs_gt", f"prediction_vs_gt_{i}.png")
             )
             
         # Original visualization (predictions only) - Toujours exécutée
@@ -141,7 +144,7 @@ def main(
             image2_bboxes[:max_predictions_to_display] if len(image2_bboxes) > 0 else np.empty((0, 4)), 
             scores1[:max_predictions_to_display] if len(scores1) > 0 else np.empty((0,)), 
             scores2[:max_predictions_to_display] if len(scores2) > 0 else np.empty((0,)), 
-            save_path=f"{output_dir}/prediction_depthpro{i}.png"
+            save_path=os.path.join(output_dir, "prediction_depthpro", f"prediction_depthpro{i}.png")
         )
     
     # Run evaluation using the extracted module
