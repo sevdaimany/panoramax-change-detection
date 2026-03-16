@@ -568,7 +568,7 @@ def _print_and_save_comprehensive_summary(results1, results2, results_combined, 
     
     # Save comprehensive evaluation summary
     summary_path = os.path.join(output_dir, "comprehensive_evaluation_summary.txt")
-    with open(summary_path, 'w') as f:
+    with open(summary_path, 'w', encoding="utf-8") as f:
         f.write("COMPREHENSIVE EVALUATION SUMMARY\n")
         f.write("="*50 + "\n\n")
         
