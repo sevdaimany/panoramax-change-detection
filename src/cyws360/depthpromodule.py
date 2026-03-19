@@ -80,9 +80,9 @@ def compare(im1, im2, image_processor, model):
     return None
 
 def unidepths(im1,model):
-    print(f"Shape rgb1 NumPy: {im1.shape}")  # Devrait être (H, W, 3)
+    # print(f"Shape rgb1 NumPy: {im1.shape}")  # Devrait être (H, W, 3)
     rgb1_torch = torch.from_numpy(np.array(im1))
-    print(f"Shape après permute: {rgb1_torch.shape}")  # Devrait être (3, H, W)
+    # print(f"Shape après permute: {rgb1_torch.shape}")  # Devrait être (3, H, W)
     predictions1 = model.infer(rgb1_torch)
     depth_pred1 = predictions1["depth"].squeeze().cpu().numpy()
     #depth_pred1=((depth_pred1-depth_pred1.min())/(depth_pred1.max()-depth_pred1.min()))
