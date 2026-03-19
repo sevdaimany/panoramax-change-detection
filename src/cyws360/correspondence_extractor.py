@@ -58,6 +58,7 @@ class CorrespondenceExtractor(nn.Module):
     def forward(self, batch):
         batch_points1 = []
         batch_points2 = []
+        print(f"Start CorrespondenceExtractor, Batch size: {len(batch['image1'])}")
 
         for i in range(len(batch["image1"])):
             # Skip si pas besoin de calculer les correspondances
@@ -79,6 +80,8 @@ class CorrespondenceExtractor(nn.Module):
             img1 = batch["image1"][i]  # Format RGB
             img2 = batch["image2"][i]  # Format RGB
             
+            print(f"Image {i} shape: {img1.shape}, min: {img1.min():.2f}, max: {img1.max():.2f}")
+
             if self.use_roma:
                 # Utiliser RoMa
                 kpts1, kpts2 = self._extract_correspondences_roma(img1, img2)
@@ -86,7 +89,7 @@ class CorrespondenceExtractor(nn.Module):
                 # Utiliser SuperGlue + SuperPoint
                 kpts1, kpts2 = self._extract_correspondences_superglue(img1, img2)
             
-            print(f'Nombre de points extraits: {len(kpts1)} correspondances')
+            print(f"[DEBUG] Raw points extracted: {len(kpts1)}")
             
             # Filtrage RANSAC
             if self.use_magsac:
@@ -102,6 +105,8 @@ class CorrespondenceExtractor(nn.Module):
                     batch["registration_strategy"][i], kpts1, kpts2, 
                     batch["depth1"][i], batch["depth2"][i]
                 )
+            print(f"[DEBUG] Points remaining after MAGSAC: {len(kpts1)}")
+            
             batch_points1.append(kpts1)
             batch_points2.append(kpts2)
 
@@ -135,7 +140,7 @@ class CorrespondenceExtractor(nn.Module):
             
             # Normaliser en [0, 255] pour PIL
             if img_np.max() <= 1.0:
-                print("=======================================================")
+                # print("=======================================================")
                 img_np = (img_np * 255).astype(np.uint8)
             else:
                 img_np = img_np.astype(np.uint8)
@@ -200,7 +205,7 @@ class CorrespondenceExtractor(nn.Module):
                 kpts1 = kpts1[sort_idx]
                 kpts2 = kpts2[sort_idx]
         
-        print('with roma')
+        print('End CorrespondenceExtractor')
         return kpts1, kpts2
     
     def _extract_correspondences_superglue(self, img1, img2):
