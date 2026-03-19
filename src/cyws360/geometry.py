@@ -12,6 +12,43 @@ import os
 from cyws360.eval import mAPEvaluator
 from cyws360.eval import BoundingBox, calculate_iou
 import matplotlib.pyplot as plt
+import math
+
+def equirect_to_3d(image_coords, depth, W, H):
+    # image_coords from get_index_grid are [0, 1]
+    theta = (image_coords[..., 0] - 0.5) * 2.0 * math.pi   # Longitude: [-pi, pi]
+    phi   = (0.5 - image_coords[..., 1]) * math.pi         # Latitude: [-pi/2, pi/2]
+    
+    cos_phi = torch.cos(phi)
+    X = depth * cos_phi * torch.sin(theta)
+    Y = depth * torch.sin(phi)
+    Z = depth * cos_phi * torch.cos(theta)
+    ones = torch.ones_like(X)
+    return torch.stack([X, Y, Z, ones], dim=-1)  # [B, N, 4]
+
+
+def project_3d_to_equirect(points_3d, W, H):
+    X = points_3d[..., 0]
+    Y = points_3d[..., 1]
+    Z = points_3d[..., 2]
+    
+    # clamp to prevent division by zero
+    depth = torch.sqrt(X**2 + Y**2 + Z**2).clamp(min=1e-6)
+    
+    theta = torch.atan2(X, Z)                          # [-pi, pi]
+    phi   = torch.atan2(Y, torch.sqrt(X**2 + Z**2))    # [-pi/2, pi/2]
+    
+    # Map back to [0, 1] grid coords
+    u_norm = (theta / (2.0 * math.pi)) + 0.5           # [0, 1]
+    v_norm = 0.5 - (phi / math.pi)                     # [0, 1]
+    
+    # important: We MUST multiply by depth here. 
+    # PyTorch3D's camera will divide by Z. If we don't multiply by depth now, 
+    # the perspective division destroys the spherical coordinates
+    u_depth = u_norm * depth
+    v_depth = v_norm * depth
+    
+    return torch.stack([u_depth, v_depth, depth], dim=-1)  # [B, N, 3]
 
 
 def get_index_grid(height, width, batch=None, type_as=None):
@@ -46,11 +83,21 @@ def bbox_iou_single_pair(bbox1, bbox2):
     return area_i / (area_1 + area_2 - area_i + 1e-6)
 
 
-def convert_to_pytorch3d_coordinate_system(points):
+def convert_to_pytorch3d_coordinate_system(points, image_hw=None):
     xy = points[:, :, :2]
     z = points[:, :, 2]
     xy = safe_division(xy, repeat(z, "... -> ... n", n=2))
     xy = 1 - (2 * xy)
+
+    # fix for panorama: Stretch the Normalized Device Coordinates to fit non-square rectangular images (e.g. 1536x640)
+    if image_hw is not None:
+        h, w = image_hw
+        s = min(h, w)
+        scale_x = w / s
+        scale_y = h / s
+        xy[:, :, 0] = xy[:, :, 0] * scale_x
+        xy[:, :, 1] = xy[:, :, 1] * scale_y
+
     xyz = torch.einsum("bni,bn->bni", F.pad(xy, (0, 1), value=1), z)
     return xyz
 
