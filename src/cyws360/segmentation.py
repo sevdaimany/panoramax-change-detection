@@ -203,7 +203,7 @@ def segment_image(img,out_dir,i,device='cuda',with_clahe=True):
     # Assign a unique pixel value to each class (1,2,3,...)
     class2val = {cls: idx+1 for idx, cls in enumerate(TARGET_CLASSES.keys())}
 
-    print("Début du traitement des images...")
+    # print("Début du traitement des images...")
         # Charger et préprocesser l'image
 
     if with_clahe==True:
@@ -235,20 +235,21 @@ def segment_image(img,out_dir,i,device='cuda',with_clahe=True):
             mask = seg == s["id"]
             instance_img[mask] = val
 
-    # --- SAVE FINAL MASK ---
-    # out_path = Path(out_dir) / f"mask{i}.png"
-    out_path = os.path.join(out_dir, 'mask', f"mask{i}.png")
-    #save_image(instance_img, out_path)
-    Image.fromarray(instance_img.astype(np.uint8)).save(out_path)
-    print(f"[INFO] Mask saved to {out_path} | shape={instance_img.shape}")
-    plt.figure(figsize=(10, 10))
-    plt.imshow(img)  # image originale
-    plt.imshow(instance_img, alpha=0.5, cmap='jet')  # masque superposé
-    plt.axis('off')
+    # # --- SAVE FINAL MASK ---
+    # # out_path = Path(out_dir) / f"mask{i}.png"
+    # out_path = os.path.join(out_dir, 'mask', f"mask{i}.png")
+    # #save_image(instance_img, out_path)
+    # Image.fromarray(instance_img.astype(np.uint8)).save(out_path)
+    # print(f"[INFO] Mask saved to {out_path} | shape={instance_img.shape}")
+    # plt.figure(figsize=(10, 10))
+    # plt.imshow(img)  # image originale
+    # plt.imshow(instance_img, alpha=0.5, cmap='jet')  # masque superposé
+    # plt.axis('off')
 
-    # Sauvegarde
-    # out_path = f"mask_overlay{i}.png"
-    out_path = os.path.join(out_dir, 'mask', f"mask_overlay{i}.png")
-    plt.savefig(out_path, bbox_inches='tight', pad_inches=0)
-    plt.close()
+    # # Sauvegarde
+    # # out_path = f"mask_overlay{i}.png"
+
+    # out_path = os.path.join(out_dir, 'mask', f"mask_overlay{i}.png")
+    # plt.savefig(out_path, bbox_inches='tight', pad_inches=0)
+    # plt.close()
     return instance_img
