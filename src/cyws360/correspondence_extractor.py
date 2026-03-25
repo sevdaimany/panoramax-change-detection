@@ -7,6 +7,8 @@ import numpy as np
 import sys
 import os
 import cv2
+from PIL import Image
+from romav2 import RoMaV2
 
 # Ajouter le chemin RoMa si nécessaire
 # roma_path = os.path.join(os.path.dirname(__file__), '../..', 'RoMa')
@@ -34,10 +36,10 @@ def _import_roma():
 
 
 class CorrespondenceExtractor(nn.Module):
-    def __init__(self, roma=False, resize=640, use_magsac=True, magsac_confidence=0.99, magsac_max_iters=10000):
+    def __init__(self, matching_model, resize=640, use_magsac=True, magsac_confidence=0.99, magsac_max_iters=10000):
         super().__init__()
         
-        self.use_roma = roma
+        self.matching_model = matching_model
         self._resize = K.augmentation.Resize(resize, side="long").eval()
         self.use_magsac = use_magsac
         self.magsac_confidence = magsac_confidence  
@@ -45,14 +47,20 @@ class CorrespondenceExtractor(nn.Module):
         self._matching = None
         
         # Initialiser RoMa si roma=True (import différé)
-        try:
-            roma_outdoor = _import_roma()
-            self.roma_model = roma_outdoor(device='cuda')
-            self.roma_model.eval()
-            print("RoMa initialized")
-        except ImportError as e:
-            print("Roma not initialized")
-            raise ImportError(e)
+        if matching_model == "roma":
+            try:
+                roma_outdoor = _import_roma()
+                self.roma_model = roma_outdoor(device='cuda')
+                self.roma_model.eval()
+                print("RoMa initialized")
+            except ImportError as e:
+                print("Roma not initialized")
+                raise ImportError(e)
+
+        elif matching_model == "romav2":
+            self.romav2_model = RoMaV2()
+            self.romav2_model.apply_setting("base")
+
 
     @torch.no_grad()
     def forward(self, batch):
@@ -82,9 +90,13 @@ class CorrespondenceExtractor(nn.Module):
             
             print(f"Image {i} shape: {img1.shape}, min: {img1.min():.2f}, max: {img1.max():.2f}")
 
-            if self.use_roma:
+            if self.matching_model == "roma":
                 # Utiliser RoMa
                 kpts1, kpts2 = self._extract_correspondences_roma(img1, img2)
+            
+            elif self.matching_model == "romav2":
+                # Utiliser RoMaV2
+                kpts1, kpts2 = self._extract_correspondences_romav2(img1, img2)
             else:
                 # Utiliser SuperGlue + SuperPoint
                 kpts1, kpts2 = self._extract_correspondences_superglue(img1, img2)
@@ -114,43 +126,64 @@ class CorrespondenceExtractor(nn.Module):
         batch["points2"] = batch_points2
         return batch
 
+    def _extract_correspondences_romav2(self, img1, img2):
+        original_device = img1.device
+    
+        pil_img1 = self._tensor_to_pil_rgb(img1)
+        pil_img2 = self._tensor_to_pil_rgb(img2)
+        
+        W_A, H_A = pil_img1.size
+        W_B, H_B = pil_img2.size
+
+        self.romav2_model.H_hr = H_A
+        self.romav2_model.W_hr = W_A
+        self.romav2_model.H_lr = H_A // 2
+        self.romav2_model.W_lr = W_A // 2
+
+        # Match using RoMaV2
+        # RoMaV2 match() returns a raw prediction object unlike V1's (warp, certainty)
+        preds = self.romav2_model.match(pil_img1, pil_img2)
+
+        # Sample matches
+        # In V2, sample returns (matches, overlaps, precision_A, precision_B)
+        # 'matches' is shape (N, 4) where each row is (x_A, y_A, x_B, y_B) in [-1, 1]
+        num_samples = 10000
+        matches, overlaps, _, _ = self.romav2_model.sample(preds, num_samples)
+
+        if len(matches) == 0:
+            print("WARNING: RoMaV2 found zero matches above the threshold!")
+            return torch.empty((0,2), device=original_device), torch.empty((0,2), device=original_device)
+
+        # Convert to pixel coordinates
+        # to_pixel_coordinates expects (matches, H_A, W_A, H_B, W_B)
+        kpts1, kpts2 = self.romav2_model.to_pixel_coordinates(matches, H_A, W_A, H_B, W_B)
+
+        kpts1 = kpts1.to(original_device)
+        kpts2 = kpts2.to(original_device)
+
+        # Normalize coordinates (0 to 1) for your pipeline
+        kpts1[:, 0] /= W_A
+        kpts1[:, 1] /= H_A
+        kpts2[:, 0] /= W_B
+        kpts2[:, 1] /= H_B
+
+        # Sort by confidence (Overlap score)
+        conf_values = overlaps.to(original_device).flatten()
+        sort_idx = torch.argsort(conf_values, descending=True)
+        kpts1 = kpts1[sort_idx]
+        kpts2 = kpts2[sort_idx]
+
+        print('End CorrespondenceExtractor (RoMaV2)')
+        return kpts1, kpts2
+        
+
     def _extract_correspondences_roma(self, img1, img2):
         """Extraction avec RoMa"""
-        from PIL import Image
-        import numpy as np
-        
-        # Sauvegarder le device original
         original_device = img1.device
-        
-        # Convertir les tenseurs PyTorch en images PIL RGB
-        def tensor_to_pil_rgb(tensor):
-            # Si c'est un tenseur [C, H, W]
-            if tensor.dim() == 3:
-                if tensor.shape[0] == 1:  # Grayscale -> RGB
-                    tensor = tensor.repeat(3, 1, 1)
-                # Convertir en [H, W, C]
-                img_np = tensor.permute(1, 2, 0).cpu().numpy()
-            # Si c'est un tenseur [H, W]
-            elif tensor.dim() == 2:
-                img_np = tensor.cpu().numpy()
-                # Ajouter dimension channel pour RGB
-                img_np = np.stack([img_np, img_np, img_np], axis=2)
-            else:
-                raise ValueError(f"Format de tenseur non supporté: {tensor.shape}")
-            
-            # Normaliser en [0, 255] pour PIL
-            if img_np.max() <= 1.0:
-                # print("=======================================================")
-                img_np = (img_np * 255).astype(np.uint8)
-            else:
-                img_np = img_np.astype(np.uint8)
-            
-            # Créer image PIL RGB
-            return Image.fromarray(img_np, mode='RGB')
-        
+             
         # Convertir en images PIL
-        pil_img1 = tensor_to_pil_rgb(img1)
-        pil_img2 = tensor_to_pil_rgb(img2)
+        pil_img1 = self._tensor_to_pil_rgb(img1)
+        pil_img2 = self._tensor_to_pil_rgb(img2)
         
         # Obtenir les dimensions
         W_A, H_A = pil_img1.size  # PIL: (width, height)
@@ -207,6 +240,32 @@ class CorrespondenceExtractor(nn.Module):
         
         print('End CorrespondenceExtractor')
         return kpts1, kpts2
+
+    # Convertir les tenseurs PyTorch en images PIL RGB
+    def _tensor_to_pil_rgb(self, tensor):
+        # Si c'est un tenseur [C, H, W]
+        if tensor.dim() == 3:
+            if tensor.shape[0] == 1:  # Grayscale -> RGB
+                tensor = tensor.repeat(3, 1, 1)
+            # Convertir en [H, W, C]
+            img_np = tensor.permute(1, 2, 0).cpu().numpy()
+        # Si c'est un tenseur [H, W]
+        elif tensor.dim() == 2:
+            img_np = tensor.cpu().numpy()
+            # Ajouter dimension channel pour RGB
+            img_np = np.stack([img_np, img_np, img_np], axis=2)
+        else:
+            raise ValueError(f"Format de tenseur non supporté: {tensor.shape}")
+        
+        # Normaliser en [0, 255] pour PIL
+        if img_np.max() <= 1.0:
+            # print("=======================================================")
+            img_np = (img_np * 255).astype(np.uint8)
+        else:
+            img_np = img_np.astype(np.uint8)
+        
+        # Créer image PIL RGB
+        return Image.fromarray(img_np, mode='RGB')
     
     def _extract_correspondences_superglue(self, img1, img2):
         """Extraction avec SuperGlue + SuperPoint"""
