@@ -8,71 +8,158 @@ from pytorch3d.renderer import AlphaCompositor, PerspectiveCameras, PointsRaster
 from pytorch3d.structures import Pointclouds
 
 import cyws360.geometry as geometry
-
+import torchvision.utils as vutils
 import numpy as np
 import os
+from torchvision.transforms.functional import to_pil_image
+from PIL import Image, ImageDraw, ImageFont
 
 
 class FeatureRegisterationModule(nn.Module):
     def __init__(self, args,intraclasse):
         super().__init__()
         self.args = args
-        self.feature_warper = DifferentiableFeatureWarper()
+        self.panorama_mode = getattr(args, "panorama_mode", False)
+        self.feature_warper = DifferentiableFeatureWarper(panorama_mode=self.panorama_mode)
         self.intraclasse=intraclasse
-    def register_3d_features(
-        self,
-        batch,
-        features1,
-        features2,
-    ):
-        i=0
-        using_camera_parameters = [x is not None for x in batch["intrinsics1"]]
-        K_inv_1 = torch.zeros(len(batch["intrinsics1"]), 3, 3).type_as(features1)
-        K_inv_2 = torch.zeros(len(batch["intrinsics2"]), 3, 3).type_as(features2)
-        Rt_1_to_2 = torch.zeros(len(batch["intrinsics1"]), 4, 4).type_as(features1)
-        Rt_2_to_1 = torch.zeros(len(batch["intrinsics2"]), 4, 4).type_as(features2)
-        if sum(using_camera_parameters) > 0:
-            _K_inv_1, _K_inv_2, _Rt_1_to_2, _Rt_2_to_1 = estimate_Rt_using_camera_parameters(
-                torch.stack([batch["intrinsics1"][i] for i, x in enumerate(using_camera_parameters) if x]),
-                torch.stack([batch["intrinsics2"][i] for i, x in enumerate(using_camera_parameters) if x]),
-                torch.stack([batch["rotation1"][i] for i, x in enumerate(using_camera_parameters) if x]),
-                torch.stack([batch["rotation2"][i] for i, x in enumerate(using_camera_parameters) if x]),
-                torch.stack([batch["position1"][i] for i, x in enumerate(using_camera_parameters) if x]),
-                torch.stack([batch["position2"][i] for i, x in enumerate(using_camera_parameters) if x]),
-            )
-            K_inv_1[using_camera_parameters] = _K_inv_1
-            K_inv_2[using_camera_parameters] = _K_inv_2
-            Rt_1_to_2[using_camera_parameters] = _Rt_1_to_2
-            Rt_2_to_1[using_camera_parameters] = _Rt_2_to_1
-            os.makedirs('demo_data/examples_tranformations',exist_ok=True)
-            i+=1
-            np.save(os.path.join('demo_data/tranformations',f'transformation1-2_{i}_cameraparams.npy'),Rt_1_to_2)
-            np.save(os.path.join('demo_data/tranformations',f'transformation2-1_{i}_cameraparams.npy'),Rt_2_to_1)
+        self.run_debug_saving_warped_images = self.args.run_debug_saving_warped_images
 
-        using_points = [x is None for x in batch["intrinsics1"]]
-        if sum(using_points) > 0:
-            _K_inv_1, _K_inv_2, _Rt_1_to_2, _Rt_2_to_1 = estimate_Rt_using_points(
-                [batch["points1"][i] for i, x in enumerate(using_points) if x],
-                [batch["points2"][i] for i, x in enumerate(using_points) if x],
-                batch["depth1"][using_points],
-                batch["depth2"][using_points],
-                [batch['focale1'][i] for i, x in enumerate(using_points) if x],
-                [batch['focale2'][i] for i, x in enumerate(using_points) if x],
-            )
+    def warp_and_save_images(self, batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1, save_name=None):
 
-            K_inv_1[using_points] = _K_inv_1
-            K_inv_2[using_points] = _K_inv_2
-            Rt_1_to_2[using_points] = _Rt_1_to_2
-            Rt_2_to_1[using_points] = _Rt_2_to_1
-            os.makedirs('demo_data/tranformations',exist_ok=True)
-            i+=1
-            np.save(os.path.join('demo_data/tranformations',f'transformation1to2_{i}_usingpoints.npy'),Rt_1_to_2)
-            np.save(os.path.join('demo_data/tranformations',f'transformation2to1_{i}_usingpoints.npy'),Rt_2_to_1)
+        save_dir = os.path.join(self.args.output_dir, "debug_warped_images")
+        os.makedirs(save_dir, exist_ok=True)
+        
+        image1 = batch["image1"]  # [B, 3, H, W]
+        image2 = batch["image2"]
+        depth1 = batch["depth1"]  # [B, H, W]
+        depth2 = batch["depth2"]  # [B, H, W]
+        IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406], device=image1.device).view(3,1,1)
+        IMAGENET_STD  = torch.tensor([0.229, 0.224, 0.225], device=image1.device).view(3,1,1)
+
+        def denorm(img):
+            return (img * IMAGENET_STD + IMAGENET_MEAN).clamp(0,1)
+
+        if image1.shape[-2:] != depth1.shape[-2:]:
+            resize = K.augmentation.Resize(image1.shape[-2:], keepdim=True)
+            depth1 = resize(depth1)
+            depth2 = resize(depth2)
+
+        image1_warped = self.feature_warper.warp(image1, depth1, K_inv_1, K_inv_2, Rt_1_to_2)
+        image2_warped = self.feature_warper.warp(image2, depth2, K_inv_2, K_inv_1, Rt_2_to_1)
+
+        # # 2. Warp the DEPTH MAPS so we can compare the 3D geometry
+        # depth1_warped = self.feature_warper.warp(depth1.unsqueeze(1), depth1, K_inv_1, K_inv_2, Rt_1_to_2)
+        # depth2_warped = self.feature_warper.warp(depth2.unsqueeze(1), depth2, K_inv_2, K_inv_1, Rt_2_to_1)
+
+        # # 3. Calculate RELATIVE Occlusion Masks
+        # rel_diff_1 = torch.abs(depth1_warped - depth2.unsqueeze(1)) / (depth2.unsqueeze(1) + 1e-5)
+        # rel_diff_2 = torch.abs(depth2_warped - depth1.unsqueeze(1)) / (depth1.unsqueeze(1) + 1e-5)
+        
+        # occ_mask_1 = (rel_diff_1 > 0.20).float()
+        # occ_mask_2 = (rel_diff_2 > 0.20).float()
+
+        # # 4. Clean the warped images by zeroing out the smeared pixels
+        # image1_warped = image1_warped * (1.0 - occ_mask_1)
+        # image2_warped = image2_warped * (1.0 - occ_mask_2)
+        
+        print(f"  [Debug] Saving warped images to {save_dir}...")
+        for i in range(image1.shape[0]):
+            print(f"  [Debug] warped images name: {batch['image1_path'][i] if 'image1_path' in batch else 'image1_unknown.png'}")
+
+            overlay_1 = 0.5 * image2[i] + 0.5 * image1_warped[i]
+            overlay_2 = 0.5 * image1[i] + 0.5 * image2_warped[i]
+
+            if save_name is None:
+                idx = i
+            else:
+                idx = save_name
+
+            # vutils.save_image(overlay_1, os.path.join(save_dir, f"{idx}_overlay_1to2.png"), normalize=True)
+            # vutils.save_image(overlay_2, os.path.join(save_dir, f"{idx}_overlay_2to1.png"), normalize=True)
+            
+
+            side_by_side_1 = vutils.make_grid([denorm(image2[i]), denorm(image1[i]), denorm(image1_warped[i])], nrow=3, padding=5, pad_value=0.8)  
+            side_by_side_2 = vutils.make_grid([denorm(image1[i]), denorm(image2[i]), denorm(image2_warped[i])], nrow=3, padding=5, pad_value=0.8)
+
+            vutils.save_image(side_by_side_1, os.path.join(save_dir, f"{idx}_side_by_side_1.png"))
+            vutils.save_image(side_by_side_2, os.path.join(save_dir, f"{idx}_side_by_side_2.png"))
+            
+        
+    def register_3d_features(self, batch, features1, features2):
+
+        if self.panorama_mode:            
+        
+            if batch["K_inv_1"] is not None and batch["K_inv_2"] is not None and batch["Rt_1_to_2"] is not None and batch["Rt_2_to_1"] is not None:
+                # print("[INFO] register_3d_features: Using precomputed transformation matrices from batch data.")
+                
+                K_inv_1 = batch["K_inv_1"].view(-1, 3, 3) if batch["K_inv_1"].dim() == 4 else batch["K_inv_1"] #[b, 1, 3, 3] -> [b, 3, 3]
+                K_inv_2 = batch["K_inv_2"].view(-1, 3, 3) if batch["K_inv_2"].dim() == 4 else batch["K_inv_2"]     
+                Rt_1_to_2 = batch["Rt_1_to_2"].view(-1, 4, 4) if batch["Rt_1_to_2"].dim() == 4 else batch["Rt_1_to_2"]
+                Rt_2_to_1 = batch["Rt_2_to_1"].view(-1, 4, 4) if batch["Rt_2_to_1"].dim() == 4 else batch["Rt_2_to_1"]
+            
+            else:
+                K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_Rt_using_points_panorama(
+                    batch["points1"],
+                    batch["points2"],
+                    batch["depth1"],
+                    batch["depth2"],
+                )
+
+            if self.run_debug_saving_warped_images:
+                self.warp_and_save_images(batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1)
+                self.run_debug_saving_warped_images = False
+        
+        else:
+            i=0
+            using_camera_parameters = [x is not None for x in batch["intrinsics1"]]
+            K_inv_1 = torch.zeros(len(batch["intrinsics1"]), 3, 3).type_as(features1)
+            K_inv_2 = torch.zeros(len(batch["intrinsics2"]), 3, 3).type_as(features2)
+            Rt_1_to_2 = torch.zeros(len(batch["intrinsics1"]), 4, 4).type_as(features1)
+            Rt_2_to_1 = torch.zeros(len(batch["intrinsics2"]), 4, 4).type_as(features2)
+            if sum(using_camera_parameters) > 0:
+                _K_inv_1, _K_inv_2, _Rt_1_to_2, _Rt_2_to_1 = estimate_Rt_using_camera_parameters(
+                    torch.stack([batch["intrinsics1"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                    torch.stack([batch["intrinsics2"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                    torch.stack([batch["rotation1"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                    torch.stack([batch["rotation2"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                    torch.stack([batch["position1"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                    torch.stack([batch["position2"][i] for i, x in enumerate(using_camera_parameters) if x]),
+                )
+                K_inv_1[using_camera_parameters] = _K_inv_1
+                K_inv_2[using_camera_parameters] = _K_inv_2
+                Rt_1_to_2[using_camera_parameters] = _Rt_1_to_2
+                Rt_2_to_1[using_camera_parameters] = _Rt_2_to_1
+                os.makedirs('demo_data/examples_tranformations',exist_ok=True)
+                i+=1
+                np.save(os.path.join('demo_data/tranformations',f'transformation1-2_{i}_cameraparams.npy'),Rt_1_to_2)
+                np.save(os.path.join('demo_data/tranformations',f'transformation2-1_{i}_cameraparams.npy'),Rt_2_to_1)
+
+            using_points = [x is None for x in batch["intrinsics1"]]
+            if sum(using_points) > 0:
+                _K_inv_1, _K_inv_2, _Rt_1_to_2, _Rt_2_to_1 = estimate_Rt_using_points(
+                    [batch["points1"][i] for i, x in enumerate(using_points) if x],
+                    [batch["points2"][i] for i, x in enumerate(using_points) if x],
+                    batch["depth1"][using_points],
+                    batch["depth2"][using_points],
+                    [batch['focale1'][i] for i, x in enumerate(using_points) if x],
+                    [batch['focale2'][i] for i, x in enumerate(using_points) if x],
+                )
+
+                K_inv_1[using_points] = _K_inv_1
+                K_inv_2[using_points] = _K_inv_2
+                Rt_1_to_2[using_points] = _Rt_1_to_2
+                Rt_2_to_1[using_points] = _Rt_2_to_1
+                os.makedirs('demo_data/tranformations',exist_ok=True)
+                i+=1
+                np.save(os.path.join('demo_data/tranformations',f'transformation1to2_{i}_usingpoints.npy'),Rt_1_to_2)
+                np.save(os.path.join('demo_data/tranformations',f'transformation2to1_{i}_usingpoints.npy'),Rt_2_to_1)
+            
+        
         #sauvegarder les matrices de transformations:
         nearest_resize = K.augmentation.Resize(features1.shape[-2:], resample=0, align_corners=None, keepdim=True)
         depth1 = nearest_resize(batch["depth1"])
         depth2 = nearest_resize(batch["depth2"])
-        print(type(depth1),depth1.shape)
+        # print("inside register_3d_features - Type of depth1:", type(depth1), "Shape of depth1:", depth1.shape)
         image1_warped_onto_image2_plusmask = self.feature_warper.warp_with_mask(features1, depth1,batch['mask1'], K_inv_1, K_inv_2, Rt_1_to_2)
         image2_warped_onto_image1_plusmask = self.feature_warper.warp_with_mask(features2, depth2,batch['mask2'], K_inv_2, K_inv_1, Rt_2_to_1)
         image1_warped_onto_image2 = image1_warped_onto_image2_plusmask[:, :-2, :, :]  # features originales
@@ -172,7 +259,7 @@ class FeatureRegisterationModule(nn.Module):
             return [], [], None, None
 
         b, c, h, w = image1.shape
-        print(b, c, h, w)
+        # print("inside register_features - Shape of image1:", b, c, h, w)
 
         if strategy == "3d":
             visibility = torch.ones((b, 1, h, w), requires_grad=False).type_as(image1)
@@ -180,7 +267,7 @@ class FeatureRegisterationModule(nn.Module):
                 batch, torch.cat([image1, visibility], dim=1), torch.cat([image2, visibility], dim=1)
             )
             
-            print('9bal l9assan', image2_warped_onto_image1.shape)
+            # print("inside register_features - Shape of image2_warped_onto_image1:", image2_warped_onto_image1.shape)
             
             # Extract visibility channels
             visibility1 = image1_warped_onto_image2[:, -1:, :, :]
@@ -215,6 +302,8 @@ class FeatureRegisterationModule(nn.Module):
             depth1_orig_masked = depth1_orig_4d 
             depth2_orig_masked = depth2_orig_4d 
             # Compute occlusion masks (all tensors are now [b, 1, h, w])
+
+            
             depth_threshold = 0.1
             occlusion_mask_1 = ((d1_to2 - depth2_orig_masked) > depth_threshold)
             occlusion_mask_2 = ((d2_to1 - depth1_orig_masked) > depth_threshold) 
@@ -223,8 +312,15 @@ class FeatureRegisterationModule(nn.Module):
             # Apply occlusion masks to visibility
             final_visibility1 = visibility1 * (~occlusion_mask_1_filtered).float()
             final_visibility2 = visibility2 * (~occlusion_mask_2_filtered).float()
-            # Compute differences
 
+
+            # ADDED SEVDA
+            final_visibility1 = visibility1 
+            final_visibility2 = visibility2 
+
+
+
+            # Compute differences
             image1_diff = final_visibility2 * (image1 - image2_warped_onto_image1_m)
             image2_diff = final_visibility1 * (image2 - image1_warped_onto_image2_m)
             if self.intraclasse:
@@ -357,10 +453,62 @@ def estimate_Rt_using_camera_parameters(intrinsics1, intrinsics2, rotation1, rot
     )
     return K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1
 
+
+def estimate_Rt_using_points_panorama(points1, points2, depth1, depth2):
+    """
+    Estimates the Rigid Transformation (Rt) between two panoramic images,
+    utilizing the existing geometry.equirect_to_3d function.
+    """
+    b = len(points1)
+    device_type = points1[0]
+    
+    # Identity matrices for K (panoramas have no pinhole focal length)
+    K1_inv = torch.eye(3).unsqueeze(0).repeat(b, 1, 1).type_as(device_type)
+    K2_inv = torch.eye(3).unsqueeze(0).repeat(b, 1, 1).type_as(device_type)
+    
+    batch_points1_in_world = []
+    batch_points2_in_world = []
+    
+    for i in range(b):
+        if depth1.dim() == 4:
+            H, W = depth1[i, 0].shape
+        elif depth1.dim() == 3:
+            H, W = depth1[i].shape
+        else:
+            H, W = depth1.shape[-2:]
+            
+        pts1 = points1[i] # [N, 2] in absolute pixels
+        pts2 = points2[i] # [N, 2] in absolute pixels
+        
+        # Sample Depth
+        d1 = geometry.sample_depth_for_given_points(depth1[i].unsqueeze(0), pts1.unsqueeze(0)).view(-1)
+        d2 = geometry.sample_depth_for_given_points(depth2[i].unsqueeze(0), pts2.unsqueeze(0)).view(-1)
+        
+        # Lift to 3D using YOUR function
+        # Returns [N, 4] homogeneous coordinates [X, Y, Z, 1]
+        pts1_3d_homo = geometry.equirect_to_3d(pts1, d1, W, H)
+        pts2_3d_homo = geometry.equirect_to_3d(pts2, d2, W, H)
+        
+        # Drop the homogeneous '1' to get [N, 3] [X, Y, Z]
+        pts1_3d = pts1_3d_homo[..., :3]
+        pts2_3d = pts2_3d_homo[..., :3]
+        
+        batch_points1_in_world.append(pts1_3d)
+        batch_points2_in_world.append(pts2_3d)
+
+    #  Estimate Rigid Transformation (Rotation & Translation)
+    Rt_1_to_2 = geometry.estimate_linear_warp(batch_points1_in_world, batch_points2_in_world)
+    Rt_2_to_1 = geometry.estimate_linear_warp(batch_points2_in_world, batch_points1_in_world)
+    
+    return K1_inv, K2_inv, Rt_1_to_2, Rt_2_to_1
+
+
 def estimate_Rt_using_points(points1, points2, depth1, depth2,foc1,foc2):
-    print(foc1,foc2,type(foc1),type(foc2))
+    # print(foc1,foc2,type(foc1),type(foc2))
     K_inv, Rt = geometry.setup_canonical_cameras(len(points1), tensor_to_infer_type_from=points1[0])
-    if foc1!=None and foc2!=None:
+    # if foc1!=None and foc2!=None: # fixed
+    if all(f is not None for f in foc1) and all(f is not None for f in foc2):
+
         if isinstance(foc1, list):
             foc1 = torch.tensor(foc1, dtype=torch.float32)
         if isinstance(foc2, list):
@@ -401,6 +549,7 @@ def estimate_Rt_using_points(points1, points2, depth1, depth2,foc1,foc2):
         ).squeeze(0)
         batch_points1_in_world_coordinates.append(points1_in_world_coordinates)
         batch_points2_in_world_coordinates.append(points2_in_world_coordinates)
+
     Rt_1_to_2 = geometry.estimate_linear_warp(batch_points1_in_world_coordinates, batch_points2_in_world_coordinates)
     Rt_2_to_1 = geometry.estimate_linear_warp(batch_points2_in_world_coordinates, batch_points1_in_world_coordinates)
     return K1_inv, K2_inv, Rt_1_to_2, Rt_2_to_1
@@ -420,11 +569,45 @@ def slice_batch_given_bool_array(batch, mask):
             sliced_batch[key] = batch[key][mask]
     return sliced_batch
 
+
+        
 class DifferentiableFeatureWarper(nn.Module):
-    def __init__(self):
+    def __init__(self, panorama_mode=False):
         super().__init__()
+        self.panorama_mode = panorama_mode
+    
+    def fill_equirectangular_holes(self, rendered_tensor):
+        """
+        Fixes PyTorch3D polar tearing by stretching rendered pixels horizontally 
+        into the empty gaps, using 360-degree circular wrap-around.
+        """
+        # 1. Identify where PyTorch3D successfully drew pixels (sum of channels > 0)
+        valid_mask = (rendered_tensor.abs().sum(dim=1, keepdim=True) > 0).float()
+        
+        # 2. Kernel width dictates how far to stretch the pixels to fix the tears
+        kernel_width = 25 # Nice wide stretch to bridge the polar gaps
+        pad = kernel_width // 2
+        
+        # 3. Apply Circular Padding (Wrap-around 360 degrees on the Left and Right)
+        # We pad Width (pad, pad) and Height (0, 0)
+        padded_tensor = F.pad(rendered_tensor, (pad, pad, 0, 0), mode='circular')
+        padded_mask = F.pad(valid_mask, (pad, pad, 0, 0), mode='circular')
+        
+        # 4. Smear the tensor horizontally
+        smeared = F.avg_pool2d(padded_tensor, kernel_size=(1, kernel_width), stride=1)
+        valid_smeared = F.avg_pool2d(padded_mask, kernel_size=(1, kernel_width), stride=1)
+        
+        # 5. Normalize the colors
+        filled = smeared / (valid_smeared + 1e-6)
+        
+        # 6.Only apply the smeared pixels to the HOLES! 
+        # Keep the original sharp PyTorch3D pixels where they exist.
+        final_tensor = torch.where(valid_mask > 0, rendered_tensor, filled)
+        
+        return final_tensor
 
     def render(self, point_cloud, device, image_hw):
+        # unchanged
         raster_settings = PointsRasterizationSettings(
             image_size=image_hw,
             radius=float(1.5) / min(image_hw) * 2.0,
@@ -454,26 +637,60 @@ class DifferentiableFeatureWarper(nn.Module):
             geometry.get_index_grid(h, w, batch=b, type_as=features_src),
             "b h w t -> b (h w) t",
         )
-        src_points_in_dst_camera_coords = geometry.convert_world_to_image_coordinates(
-            geometry.convert_image_coordinates_to_world(
-                image_coords=image_coords,
-                depth=rearrange(depth_src, "b h w -> b (h w)"),
-                K_inv=src_camera_K_inv,
-                Rt=Rt_src_to_dst,
-            ),
-            dst_camera_K_inv,
-            torch.eye(4).unsqueeze(0).repeat(b, 1, 1).type_as(Rt_src_to_dst),
-            keep_depth=True,
-        )
-        return self.render_features_from_points(src_points_in_dst_camera_coords, features_src)
+        if self.panorama_mode:
+
+            # Step 1: lift to 3D using spherical back-projection
+            # depth_src is [B, H, W] -> [B, H*W]
+            if depth_src.dim() == 4:
+                depth_flat = rearrange(depth_src, "b 1 h w -> b (h w)")
+            else:
+                depth_flat = rearrange(depth_src, "b h w -> b (h w)")
+            # Use original W,H of panorama (features may be downsampled)
+            points_3d = geometry.equirect_to_3d(image_coords, depth_flat, W=w, H=h)
+            # [B, N, 4] homogeneous
+            # Step 2: apply the 3D rigid transform Rt_src_to_dst
+            # points_3d: [B, N, 4], Rt: [B, 4, 4]
+            points_3d_warped = torch.einsum(
+                "bij,bnj->bni", Rt_src_to_dst, points_3d
+            )  # [B, N, 4]
+            # Step 3: project warped points back to equirectangular coords
+            src_points_in_dst = geometry.project_3d_to_equirect(
+                points_3d_warped, W=w, H=h
+            )  # [B, N, 3] -> (u_norm, v_norm, depth)
+
+        else:
+
+            src_points_in_dst = geometry.convert_world_to_image_coordinates(
+                geometry.convert_image_coordinates_to_world(
+                    image_coords=image_coords,
+                    depth=rearrange(depth_src, "b h w -> b (h w)"),
+                    K_inv=src_camera_K_inv,
+                    Rt=Rt_src_to_dst,
+                ),
+                dst_camera_K_inv,
+                torch.eye(4).unsqueeze(0).repeat(b, 1, 1).type_as(Rt_src_to_dst),
+                keep_depth=True,
+            )
+        return self.render_features_from_points(src_points_in_dst, features_src)
 
     def render_features_from_points(self, points_in_3d, features):
+        # unchanged
         b, _, h, w = features.shape
         src_point_cloud = Pointclouds(
-            points=geometry.convert_to_pytorch3d_coordinate_system(points_in_3d),
+            # points=geometry.convert_to_pytorch3d_coordinate_system(points_in_3d),
+            # FIX: Pass the specific height and width to prevent the gray border squash
+            points=geometry.convert_to_pytorch3d_coordinate_system(points_in_3d, image_hw=(h, w)),
             features=rearrange(features, "b c h w -> b (h w) c"),
         )
-        return self.render(src_point_cloud, features.device, (h, w))
+        # 1. Get the raw render (with the tears at the poles)
+        rendered = self.render(src_point_cloud, features.device, (h, w))
+        
+        # 2. FIX: Sew the tears shut!
+        if self.panorama_mode:
+            rendered = self.fill_equirectangular_holes(rendered)
+            
+        return rendered
+        # return self.render(src_point_cloud, features.device, (h, w))
 
     def render_warped_images_from_ground_truth_data(self, batch):
         (
@@ -487,7 +704,10 @@ class DifferentiableFeatureWarper(nn.Module):
         image1_warped_onto_image2 = self.warp(batch["image1"], batch["depth1"], image1_camera_K_inv, image2_camera_K_inv, Rt_1_to_2)
         image2_warped_onto_image1 = self.warp(batch["image2"], batch["depth2"], image2_camera_K_inv, image1_camera_K_inv, Rt_2_to_1)
         return image1_warped_onto_image2, image2_warped_onto_image1
+    
+    
     def warp_with_mask(self, features_src, depth_src, mask_2d_classes, src_camera_K_inv, dst_camera_K_inv, Rt_src_to_dst):
+        # All the mask/depth preprocessing stays exactly as your original code
         b, c, h, w = features_src.shape
         
         # Convertir en tensor PyTorch
@@ -520,7 +740,7 @@ class DifferentiableFeatureWarper(nn.Module):
 
         # --- Resize selon ta logique ---
         if mask_2d_classes.shape[-2:] != (h, w):
-            print(f"Resize masque avec Kornia: {mask_2d_classes.shape} → ({h}, {w})")
+            # print(f"Resize masque avec Kornia: {mask_2d_classes.shape} → ({h}, {w})")
             resize = K.augmentation.Resize((h, w), resample=2, keepdim=True)
             mask_2d_classes = resize(mask_2d_classes.unsqueeze(1)).squeeze(1)
             mask_2d_binary = (mask_2d_classes > 0).float()
@@ -545,5 +765,8 @@ class DifferentiableFeatureWarper(nn.Module):
         masked_depth_channel=masked_depth.unsqueeze(1)
         features_plus_mask = torch.cat([masked_features, mask_classes_channel,masked_depth_channel], dim=1)
         #features_plus_mask_plus_depth=torch.cat([features_plus_mask,masked_depth_channel],dim=1)
+        
+        # depth_src passed here is the ORIGINAL (unmasked) depth for geometry
         return self.warp(features_plus_mask, depth_src, src_camera_K_inv, dst_camera_K_inv, Rt_src_to_dst)
-            
+        
+    
