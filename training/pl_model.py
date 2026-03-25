@@ -46,20 +46,28 @@ class PLModel(LightningModule):
         det_samples1, det_samples2 = self.model.get_bboxes_from_logits(
             image1_outputs, image2_outputs, batch)
             
-        preds1 = self._decode_predictions(det_samples1)
+        preds1 = self._decode_predictions(det_samples1) # Convert raw model outputs to mAP-compatible format
         preds2 = self._decode_predictions(det_samples2)
         targets = self._build_targets(batch)
         preds  = preds1 + preds2
 
         if targets is not None:
             self.val_map.update(preds, targets)
-            self.log_dict({
-                "val_mAP":    self.val_map["map"],
-                "val_mAP_50": self.val_map["map_50"],
-                "val_mAP_75": self.val_map["map_75"],
-            }, on_step=False, on_epoch=True, prog_bar=True, logger=True)
 
         return {"val_loss": val_loss, "preds1": preds1, "preds2": preds2}
+
+    def on_validation_epoch_end(self):
+        # Compute the final metric dictionary for the whole epoch
+        mAP_dict = self.val_map.compute()
+        
+        self.log_dict({
+            "val_mAP":    mAP_dict["map"],
+            "val_mAP_50": mAP_dict["map_50"],
+            "val_mAP_75": mAP_dict["map_75"],
+        }, prog_bar=True, logger=True)
+        
+        # Reset the metric so it's clean for the next epoch
+        self.val_map.reset()
 
     def test_step(self, batch, batch_idx):
         image1_outputs, image2_outputs = self(batch)
@@ -72,14 +80,19 @@ class PLModel(LightningModule):
 
         if targets is not None:
             self.test_map.update(preds1 + preds2, targets)
-            # self.log("test_mAP", self.test_map, on_epoch=True, prog_bar=True, logger=True)
-            self.log_dict({
-                "test_mAP":    self.test_map["map"],
-                "test_mAP_50": self.test_map["map_50"],
-                "test_mAP_75": self.test_map["map_75"],
-            }, on_step=False, on_epoch=True, prog_bar=True, logger=True)
-            
+    
         return {"preds1": preds1, "preds2": preds2}
+
+    def on_test_epoch_end(self):
+        mAP_dict = self.test_map.compute()
+        
+        self.log_dict({
+            "test_mAP":    mAP_dict["map"],
+            "test_mAP_50": mAP_dict["map_50"],
+            "test_mAP_75": mAP_dict["map_75"],
+        }, prog_bar=True, logger=True)
+        
+        self.test_map.reset()
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.args.lr, weight_decay=self.args.weight_decay) 
