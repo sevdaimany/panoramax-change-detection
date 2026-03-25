@@ -103,6 +103,7 @@ def train():
         gradient_clip_val=1.0, # Helps catch NaNs early
         num_sanity_val_steps=0,
         profiler="simple",
+        benchmark=True,
         # strategy=DDPStrategy(find_unused_parameters=True), # Tell DDP to actively search for and ignore unused parameters
         # accumulate_grad_batches=4,
     )
@@ -242,8 +243,8 @@ def test_dfrm(pt_file_path, save_name=None):
 
 if __name__ == "__main__":
 
-    prepare_data()
-    # train()
+    # prepare_data()
+    train()
 
     # config_file = "config.yml"
     # args = get_easy_dict_from_yaml_file(config_file)
