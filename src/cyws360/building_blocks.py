@@ -65,24 +65,59 @@ class Sequence2SpatialBlock(nn.Module):
     def __init__(self, args):
         super().__init__()
         self.keep_cls = args.encoder.keep_cls_in_seq2spatial
-        h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
-        w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
-        self.seq_to_spatial = Rearrange("b (h w) c -> b h w c", h=h, w=w)
         self.norm = nn.LayerNorm(args.encoder.output_dim)
+        self.args = args
+        self.use_dinov3 = args.use_dinov3
+        if self.use_dinov3 == False:
+            # DINOv2
+            h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+            w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+            self.seq_to_spatial = Rearrange("b (h w) c -> b h w c", h=h, w=w)
+        # DINOv2
+        # h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+        # w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+        # self.seq_to_spatial = Rearrange("b (h w) c -> b h w c", h=h, w=w)
 
-    def forward(self, x):
+    # DINOv3
+    def forward(self, x, h_feat=None, w_feat=None):
         x = self.norm(x)
-        tokens = self.seq_to_spatial(x[:, 1:])
-        if self.keep_cls:
-            cls = repeat(x[:, 0], "b c -> b h w c", h=tokens.shape[1], w=tokens.shape[2])
-            tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
+
+        if self.use_dinov3:     
+            # Safely ignore DINOv3's CLS (1) and Register (4) tokens 
+            # by grabbing ONLY the exact number of spatial patches from the end of the tensor.
+            spatial_tokens = x[:, -(h_feat * w_feat):]
+            
+            # Dynamically reshape using the actual panoramic feature map dimensions
+            tokens = rearrange(spatial_tokens, "b (h w) c -> b h w c", h=h_feat, w=w_feat)
+            
+            if self.keep_cls:
+                # The CLS token is always at index 0
+                cls = repeat(x[:, 0], "b c -> b h w c", h=h_feat, w=w_feat)
+                tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
+        else:
+            # DINOv2
+            tokens = self.seq_to_spatial(x[:, 1:])  # Skip CLS token at index 0
+            if self.keep_cls:
+                cls = repeat(x[:, 0], "b c -> b h w c", h=tokens.shape[1], w=tokens.shape[2])
+                tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
         return rearrange(tokens, "b h w c -> b c h w")
+
+    # # DINOv2
+    # def forward(self, x):
+    #     x = self.norm(x)
+    #     tokens = self.seq_to_spatial(x[:, 1:])
+    #     if self.keep_cls:
+    #         cls = repeat(x[:, 0], "b c -> b h w c", h=tokens.shape[1], w=tokens.shape[2])
+    #         tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
+    
+    #     return rearrange(tokens, "b h w c -> b c h w")
 
 
 class FeatureFusionBlock(nn.Module):
     def __init__(self, input_dims, hidden_dims, output_dims, output_resolution):
         super().__init__()
         self.out_res = output_resolution
+        
         self._conv_bn_layer1 = nn.Sequential(
             create_conv_layer_with_kaiming_init(input_dims, hidden_dims, kernel_size=3, stride=1, padding=1),
             create_batch_norm_layer_with_custom_init(hidden_dims),
