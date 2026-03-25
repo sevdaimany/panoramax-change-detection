@@ -22,8 +22,9 @@ class Model(nn.Module):
     def __init__(self, args, intraclasse,load_weights_from=None):
         super().__init__()
         self.args = args
-        model = build_model(args)
-        self.feature_backbone = FeatureBackbone(args, model)
+        self.use_dinov3 = args.use_dinov3
+        # model = build_model(args)
+        # self.feature_backbone = FeatureBackbone(args, model)
         self.registeration_module = FeatureRegisterationModule(args,intraclasse)
         self.bicubic_resize = K.augmentation.Resize((64, 64), resample=2, keepdim=True)
         self.unet_encoder = nn.ModuleList([DownSamplingBlock(i, j) for i, j in args.decoder.downsampling_blocks])
@@ -37,7 +38,13 @@ class Model(nn.Module):
             # num_coam_layers=0,
             # return_features=False,
         )
-        self.feature_fusion_block = FeatureFusionBlock(input_dims=64 + 768, hidden_dims=256, output_dims=64, output_resolution=[224,224])
+        self.feature_fusion_block = FeatureFusionBlock(input_dims=64 + 768,
+             hidden_dims=256,
+            output_dims=64, 
+            # output_resolution=[224,224]
+            # adapting with Panoramic resolution
+            output_resolution=args.input_size
+            )
         self.centernet_head = CenterNetHead(
             in_channels=64,
             feat_channels=64,
@@ -65,10 +72,17 @@ class Model(nn.Module):
         self.load_state_dict(checkpoint_state_dict, strict=False)
 
     def forward(self, batch):
-        image1_dino_features = self.feature_backbone(batch["image1"])
-        image2_dino_features = self.feature_backbone(batch["image2"])
-        image1_last_layer = self.bicubic_resize(image1_dino_features[-1])
-        image2_last_layer = self.bicubic_resize(image2_dino_features[-1])
+        # image1_dino_features = self.feature_backbone(batch["image1"])
+        # image2_dino_features = self.feature_backbone(batch["image2"])
+        image1_dino_features = batch["features1"]
+        image2_dino_features = batch["features2"]
+
+        # image1_last_layer = self.bicubic_resize(image1_dino_features[-1])
+        # image2_last_layer = self.bicubic_resize(image2_dino_features[-1])
+        # adapting with Panoramic resolution
+        image1_last_layer = image1_dino_features[-1]
+        image2_last_layer = image2_dino_features[-1]
+
         image1_encoded_features = [image1_last_layer]
         image2_encoded_features = [image2_last_layer]
         for layer in self.unet_encoder:
@@ -256,62 +270,118 @@ class Model(nn.Module):
             image1_outputs, image2_outputs, batch
         )
         return batch_image1_predicted_bboxes, batch_image2_predicted_bboxes
-
+    
     def compute_loss(self, batch, image1_outputs, image2_outputs):
-        """
-        Version adaptée pour MMDetection 3.x
-        """
-        from mmdet.structures import DetDataSample
         from mmengine.structures import InstanceData
         
-        # Préparer les data_samples pour l'entraînement
-        data_samples_1 = []
-        data_samples_2 = []
+        # 1. Grab the device to ensure ground truths match the model's output device
+        device = image1_outputs[0][0].device if isinstance(image1_outputs[0], list) else image1_outputs[0].device
         
-        for i, meta in enumerate(batch["query_metadata"]):
-            # Sample pour image 1
-            sample1 = DetDataSample()
-            sample1.set_metainfo(meta)
+        batch_gt_instances_1 = []
+        batch_gt_instances_2 = []
+        batch_img_metas = batch["query_metadata"]
+        
+        for i in range(len(batch_img_metas)):
+            # Ground truth instances for image 1
             gt_instances1 = InstanceData()
-            gt_instances1.bboxes = batch["target_bbox_1"][i]
-            gt_instances1.labels = batch["target_bbox_labels1"][i]
-            sample1.gt_instances = gt_instances1
-            data_samples_1.append(sample1)
+            gt_instances1.bboxes = batch["target_bbox_1"][i].to(device)
+            gt_instances1.labels = torch.zeros_like(batch["target_bbox_labels1"][i]).to(device)
+            # gt_instances1.labels = batch["target_bbox_labels1"][i].to(device)
+            batch_gt_instances_1.append(gt_instances1)
             
-            # Sample pour image 2
-            sample2 = DetDataSample()
-            sample2.set_metainfo(meta)
+            # Ground truth instances for image 2
             gt_instances2 = InstanceData()
-            gt_instances2.bboxes = batch["target_bbox_2"][i]
-            gt_instances2.labels = batch["target_bbox_labels2"][i]
-            sample2.gt_instances = gt_instances2
-            data_samples_2.append(sample2)
+            gt_instances2.bboxes = batch["target_bbox_2"][i].to(device)
+            # gt_instances2.labels = batch["target_bbox_labels2"][i].to(device)
+            gt_instances2.labels = torch.zeros_like(batch["target_bbox_labels2"][i]).to(device)
+            batch_gt_instances_2.append(gt_instances2)
 
-        # Calculer les losses
-        try:
-            # Essayer avec la nouvelle API MMDet 3.x
-            image1_losses = self.centernet_head.loss(image1_outputs, data_samples_1)
-            image2_losses = self.centernet_head.loss(image2_outputs, data_samples_2)
-        except Exception as e:
-            # Fallback vers l'ancienne API
-            image1_losses = self.centernet_head.loss(
-                *image1_outputs,
-                batch["target_bbox_1"],
-                batch["target_bbox_labels1"],
-                img_metas=batch["query_metadata"],
-            )
-            image2_losses = self.centernet_head.loss(
-                *image2_outputs,
-                batch["target_bbox_2"], 
-                batch["target_bbox_labels2"],
-                img_metas=batch["query_metadata"],
-            )
+        # 2. Call loss_by_feat using the explicit kwargs MMDet 3.2.0 expects
+        image1_losses = self.centernet_head.loss_by_feat(
+            *image1_outputs,
+            batch_gt_instances=batch_gt_instances_1,
+            batch_img_metas=batch_img_metas
+        )
+        
+        image2_losses = self.centernet_head.loss_by_feat(
+            *image2_outputs,
+            batch_gt_instances=batch_gt_instances_2,
+            batch_img_metas=batch_img_metas
+        )
 
-        # Sommer les losses
+        # 3. Safely sum the losses (handling MMDetection lists if multiple FPN scales are used)
         overall_loss = 0
-        for key in image1_losses:
-            overall_loss += image1_losses[key] + image2_losses[key]
+        for key in image1_losses.keys():
+            val1 = image1_losses[key]
+            val2 = image2_losses[key]
+            
+            # Sum lists if the head returns a list of losses per FPN scale
+            if isinstance(val1, list):
+                val1 = sum(val1)
+            if isinstance(val2, list):
+                val2 = sum(val2)
+                
+            overall_loss += (val1 + val2)
+            
         return overall_loss
+
+    # def compute_loss(self, batch, image1_outputs, image2_outputs):
+    #     """
+    #     Version adaptée pour MMDetection 3.x
+    #     """
+    #     from mmdet.structures import DetDataSample
+    #     from mmengine.structures import InstanceData
+        
+    #     # Préparer les data_samples pour l'entraînement
+    #     data_samples_1 = []
+    #     data_samples_2 = []
+        
+    #     for i, meta in enumerate(batch["query_metadata"]):
+    #         # Sample pour image 1
+    #         sample1 = DetDataSample()
+    #         sample1.set_metainfo(meta)
+    #         gt_instances1 = InstanceData()
+
+    #         gt_instances1.bboxes = batch["target_bbox_1"][i]
+    #         gt_instances1.labels = batch["target_bbox_labels1"][i]
+    #         sample1.gt_instances = gt_instances1
+    #         data_samples_1.append(sample1)
+            
+    #         # Sample pour image 2
+    #         sample2 = DetDataSample()
+    #         sample2.set_metainfo(meta)
+    #         gt_instances2 = InstanceData()
+
+    #         gt_instances2.bboxes = batch["target_bbox_2"][i]
+    #         gt_instances2.labels = batch["target_bbox_labels2"][i]
+    #         sample2.gt_instances = gt_instances2
+    #         data_samples_2.append(sample2)
+
+    #     # Calculer les losses
+    #     try:
+    #         # Essayer avec la nouvelle API MMDet 3.x
+    #         image1_losses = self.centernet_head.loss(image1_outputs, data_samples_1)
+    #         image2_losses = self.centernet_head.loss(image2_outputs, data_samples_2)
+    #     except Exception as e:
+    #         # Fallback vers l'ancienne API
+    #         image1_losses = self.centernet_head.loss(
+    #             *image1_outputs,
+    #             batch["target_bbox_1"],
+    #             batch["target_bbox_labels1"],
+    #             img_metas=batch["query_metadata"],
+    #         )
+    #         image2_losses = self.centernet_head.loss(
+    #             *image2_outputs,
+    #             batch["target_bbox_2"], 
+    #             batch["target_bbox_labels2"],
+    #             img_metas=batch["query_metadata"],
+    #         )
+    #     # Sommer les losses
+    #     overall_loss = 0
+    #     for key in image1_losses:
+    #         overall_loss += image1_losses[key] + image2_losses[key]
+
+    #     return overall_loss
 
 class FeatureBackbone(nn.Module):
     def __init__(self, args, model):
@@ -319,26 +389,90 @@ class FeatureBackbone(nn.Module):
         self.model = model
         self.sequence_to_spatial = nn.ModuleList([Sequence2SpatialBlock(args) for _ in args.vit_feature_layers])
         self._features = []
+        self.use_dinov3 = args.use_dinov3
         self.register_hooks(args.vit_feature_layers)
 
+    # #DINOv2
+    # def register_hooks(self, hook_layers):
+    #     for index in hook_layers:
+    #         def _hook(module, input, output):
+    #             qkv = rearrange(output, "b n (t c) -> t b n c", t=3)
+    #             self._features.append(qkv[1])
+
+    #         self.model.blocks[index].attn.qkv.register_forward_hook(_hook)
+    # DINOv3
     def register_hooks(self, hook_layers):
-        for index in hook_layers:
-
-            def _hook(module, input, output):
-                qkv = rearrange(output, "b n (t c) -> t b n c", t=3)
-                self._features.append(qkv[1])
-
-            self.model.blocks[index].attn.qkv.register_forward_hook(_hook)
+        if self.use_dinov3:
+            for index in hook_layers:
+                def _hook(module, input, output):
+                    # 'output' is the spatially-aware output of the entire block (B, N, C)
+                    self._features.append(output)
+                # Hook the entire block, not just the QKV projection
+                self.model.blocks[index].register_forward_hook(_hook)
+        else:
+            # DINOv2
+            for index in hook_layers:
+                def _hook(module, input, output):
+                    qkv = rearrange(output, "b n (t c) -> t b n c", t=3)
+                    self._features.append(qkv[1])
+                self.model.blocks[index].attn.qkv.register_forward_hook(_hook)
 
     def forward(self, x):
+        # adapting with Panoramic resolution
+        self.model._input_hw = x.shape[-2:] 
+
         self.model.forward_features(x)  # desired features will get stored in self._features
-        output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
+        
+        # DINOv2
+        # output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
+        
+        if self.use_dinov3:
+            # DINOv3
+            # We pass a single image from the batch through the patch embedder's Conv2D layer.
+            # This instantly calculates the mathematically perfect height and width of the grid
+            with torch.no_grad():
+                grid = self.model.patch_embed.proj(x[0:1])
+                h_feat, w_feat = grid.shape[2], grid.shape[3]
+            
+            # Pass the dynamic dimensions into your newly fixed block!
+            output = [self.sequence_to_spatial[i](feature, h_feat, w_feat) for i, feature in enumerate(self._features)]
+        else:
+            # DINOv2
+            output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
+
+        
         self._features.clear()  # clear for next forward pass
         return output
 
 def build_model(args, frozen=True):
-    model = timm.create_model("vit_base_patch8_224_dino", pretrained=True)
-    model = patch_vit_resolution(model, image_hw=[224,224], stride=args.encoder.stride)
+    # Dinov2
+    # model = timm.create_model("vit_base_patch8_224_dino", 
+    #     pretrained=True,
+    #     dynamic_img_size=True # adapting with Panoramic resolution via RoPE!
+    #     )
+    # model = patch_vit_resolution(model, 
+    #     # image_hw=[224,224],
+    #     image_hw=None, # adapting with Panoramic resolution
+    #     stride=args.encoder.stride)
+
+    if args.use_dinov3:
+
+        # DINOv3 Base (Patch 16) dynamic_img_size=True enables native panoramic support via RoPE
+        model = timm.create_model(
+            "vit_base_patch16_dinov3.lvd1689m", 
+            pretrained=True,
+            dynamic_img_size=True   
+        )
+        
+        # Adjust stride for denser feature maps : We still do this so your UNet gets the dense resolution it expects
+        stride = nn_utils._pair(args.encoder.stride)
+        model.patch_embed.proj.stride = stride
+        #  We DO NOT need fix_pos_enc() anymore, DINOv3 uses Rotary Position Embeddings which adapt to new grid sizes dynamically.
+    else:
+        # DINOv2
+        model = timm.create_model("vit_base_patch8_224_dino", pretrained=True, dynamic_img_size=True)
+        model = patch_vit_resolution(model, image_hw=None, stride=args.encoder.stride)
+
     if frozen:
         for _, value in model.named_parameters():
             value.requires_grad = False
@@ -375,31 +509,53 @@ def fix_pos_enc(patch_size: Tuple[int, int], image_hw, stride_hw: Tuple[int, int
     def interpolate_pos_encoding(self, x) -> torch.Tensor:
         if self.cls_token is not None:
             x = torch.cat((self.cls_token.expand(x.shape[0], -1, -1), x), dim=1)
-        h, w = image_hw
+        
+        # h, w = image_hw
+        # adapting with Panoramic resolution
+        h, w = self._input_hw
+
         npatch = x.shape[1] - 1
         N = self.pos_embed.shape[1] - 1
+
         if npatch == N and w == h:
             return self.pos_embed
+        
         class_pos_embed = self.pos_embed[:, 0]
         patch_pos_embed = self.pos_embed[:, 1:]
         dim = x.shape[-1]
+
         # compute number of tokens taking stride into account
         w0 = 1 + (w - patch_size[1]) // stride_hw[1]
-        h0 = 1 + (h - patch_size[1]) // stride_hw[0]
+        # h0 = 1 + (h - patch_size[1]) // stride_hw[0]
+        # adapting with Panoramic resolution
+        h0 = 1 + (h - patch_size[0]) // stride_hw[0]
+        
         assert (
             w0 * h0 == npatch
         ), f"""got wrong grid size for {h}x{w} with patch_size {patch_size} and
                                         stride {stride_hw} got {h0}x{w0}={h0 * w0} expecting {npatch}"""
         # we add a small number to avoid floating point error in the interpolation
         # see discussion at https://github.com/facebookresearch/dino/issues/8
-        w0, h0 = w0 + 0.1, h0 + 0.1
+        
+        # adapting with Panoramic resolution
+        # w0, h0 = w0 + 0.1, h0 + 0.1
+        # patch_pos_embed = nn.functional.interpolate(
+        #     patch_pos_embed.reshape(1, int(math.sqrt(N)), int(math.sqrt(N)), dim).permute(0, 3, 1, 2),
+        #     scale_factor=(w0 / math.sqrt(N), h0 / math.sqrt(N)),
+        #     mode="bicubic",
+        #     align_corners=False,
+        #     recompute_scale_factor=False,
+        # )
+        # Reshape the original square embeddings
+        orig_size = int(math.sqrt(N))
+        patch_pos_embed = patch_pos_embed.reshape(1, orig_size, orig_size, dim).permute(0, 3, 1, 2)
         patch_pos_embed = nn.functional.interpolate(
-            patch_pos_embed.reshape(1, int(math.sqrt(N)), int(math.sqrt(N)), dim).permute(0, 3, 1, 2),
-            scale_factor=(w0 / math.sqrt(N), h0 / math.sqrt(N)),
+            patch_pos_embed,
+            size=(int(h0), int(w0)),  # Correct order = (height, width)
             mode="bicubic",
             align_corners=False,
-            recompute_scale_factor=False,
         )
+        
         assert int(w0) == patch_pos_embed.shape[-2] and int(h0) == patch_pos_embed.shape[-1]
         patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim)
         return x + torch.cat((class_pos_embed.unsqueeze(0), patch_pos_embed), dim=1)
