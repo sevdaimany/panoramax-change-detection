@@ -284,15 +284,15 @@ def plot_correspondences(source_image, target_image, source_points, target_point
     """
     Helper function to plot correspondences.
     """
-    fig, axarr = plt.subplots(1, 2)
+    fig, axarr = plt.subplots(1, 2, figsize=(24, 8))
     if torch.is_tensor(source_image):
         source_image = K.tensor_to_image(source_image)
     if torch.is_tensor(target_image):
         target_image = K.tensor_to_image(target_image)
     axarr[0].imshow(source_image)
-    plt.axis('off')
+    axarr[0].axis('off')
     axarr[1].imshow(target_image)
-    plt.axis('off')
+    axarr[1].axis('off')
     source_points = source_points * torch.tensor([source_image.shape[1], source_image.shape[0]])
     target_points = target_points * torch.tensor([target_image.shape[1], target_image.shape[0]])
 
@@ -301,13 +301,15 @@ def plot_correspondences(source_image, target_image, source_points, target_point
             con = ConnectionPatch(pt_t, pt_q,
                                   coordsA='data', coordsB='data',
                                   axesA=axarr[1], axesB=axarr[0],
-                                  color='g', linewidth=0.5)
+                                  color='g', linewidth=0.7)
             axarr[1].add_artist(con)
             axarr[0].plot(pt_q[0], pt_q[1], c=col, marker='x')
             axarr[1].plot(pt_t[0], pt_t[1], c=col, marker='x')
-    axarr[0].axis("off")
-    axarr[1].axis("off")
-    plt.savefig(save_path, bbox_inches="tight")
+
+    plt.subplots_adjust(wspace=0.01, hspace=0)
+    # Save it at 300 DPI for high resolution
+    plt.savefig(save_path, bbox_inches="tight", dpi=300, pad_inches=0)
+    plt.close(fig)
 
 
 def _sanity_test_batch(batch, list_of_items):
