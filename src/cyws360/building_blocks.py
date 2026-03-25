@@ -68,11 +68,11 @@ class Sequence2SpatialBlock(nn.Module):
         self.norm = nn.LayerNorm(args.encoder.output_dim)
         self.args = args
         self.use_dinov3 = args.use_dinov3
-        if self.use_dinov3 == False:
-            # DINOv2
-            h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
-            w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
-            self.seq_to_spatial = Rearrange("b (h w) c -> b h w c", h=h, w=w)
+        # if self.use_dinov3 == False:
+        #     # DINOv2
+        #     h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+        #     w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
+        #     self.seq_to_spatial = Rearrange("b (h w) c -> b h w c", h=h, w=w)
         # DINOv2
         # h = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
         # w = 1 + ((224 - args.encoder.patch) // args.encoder.stride)
@@ -96,9 +96,13 @@ class Sequence2SpatialBlock(nn.Module):
                 tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
         else:
             # DINOv2
-            tokens = self.seq_to_spatial(x[:, 1:])  # Skip CLS token at index 0
+            spatial_tokens = x[:, 1:]  # Skip CLS token at index 0
+            
+            # Use dynamic h_feat and w_feat instead of the hardcoded layer
+            tokens = rearrange(spatial_tokens, "b (h w) c -> b h w c", h=h_feat, w=w_feat)
+            
             if self.keep_cls:
-                cls = repeat(x[:, 0], "b c -> b h w c", h=tokens.shape[1], w=tokens.shape[2])
+                cls = repeat(x[:, 0], "b c -> b h w c", h=h_feat, w=w_feat)
                 tokens = rearrange([tokens, cls], "two b h w c -> b h w (two c)")
         return rearrange(tokens, "b h w c -> b c h w")
 

@@ -426,19 +426,26 @@ class FeatureBackbone(nn.Module):
         # DINOv2
         # output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
         
-        if self.use_dinov3:
-            # DINOv3
-            # We pass a single image from the batch through the patch embedder's Conv2D layer.
-            # This instantly calculates the mathematically perfect height and width of the grid
-            with torch.no_grad():
-                grid = self.model.patch_embed.proj(x[0:1])
-                h_feat, w_feat = grid.shape[2], grid.shape[3]
+        # if self.use_dinov3:
+        #     # DINOv3
+        #     # We pass a single image from the batch through the patch embedder's Conv2D layer.
+        #     # This instantly calculates the mathematically perfect height and width of the grid
+        #     with torch.no_grad():
+        #         grid = self.model.patch_embed.proj(x[0:1])
+        #         h_feat, w_feat = grid.shape[2], grid.shape[3]
             
-            # Pass the dynamic dimensions into your newly fixed block!
-            output = [self.sequence_to_spatial[i](feature, h_feat, w_feat) for i, feature in enumerate(self._features)]
-        else:
-            # DINOv2
-            output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
+        #     # Pass the dynamic dimensions into your newly fixed block!
+        #     output = [self.sequence_to_spatial[i](feature, h_feat, w_feat) for i, feature in enumerate(self._features)]
+        # else:
+        #     # DINOv2
+        #     output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
+
+        with torch.no_grad():
+            grid = self.model.patch_embed.proj(x[0:1])
+            h_feat, w_feat = grid.shape[2], grid.shape[3]
+        
+        # Pass the dynamic dimensions into your newly fixed block!
+        output = [self.sequence_to_spatial[i](feature, h_feat, w_feat) for i, feature in enumerate(self._features)]
 
         
         self._features.clear()  # clear for next forward pass
@@ -507,6 +514,15 @@ def fix_pos_enc(patch_size: Tuple[int, int], image_hw, stride_hw: Tuple[int, int
     """
 
     def interpolate_pos_encoding(self, x) -> torch.Tensor:
+        # FIX: Flatten the 4D spatial grid into a 3D sequence
+        if x.ndim == 4:
+            # Handle (Batch, Height, Width, Channels)
+            if x.shape[-1] == self.pos_embed.shape[-1]:
+                x = x.reshape(x.shape[0], -1, x.shape[-1]) 
+            # Handle (Batch, Channels, Height, Width)
+            else:
+                x = x.flatten(2).transpose(1, 2)
+
         if self.cls_token is not None:
             x = torch.cat((self.cls_token.expand(x.shape[0], -1, -1), x), dim=1)
         
@@ -556,7 +572,10 @@ def fix_pos_enc(patch_size: Tuple[int, int], image_hw, stride_hw: Tuple[int, int
             align_corners=False,
         )
         
-        assert int(w0) == patch_pos_embed.shape[-2] and int(h0) == patch_pos_embed.shape[-1]
+        # assert int(w0) == patch_pos_embed.shape[-2] and int(h0) == patch_pos_embed.shape[-1]
+        # FIX: Swap w0 and h0 in the assert
+        assert int(h0) == patch_pos_embed.shape[-2] and int(w0) == patch_pos_embed.shape[-1]
+
         patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim)
         return x + torch.cat((class_pos_embed.unsqueeze(0), patch_pos_embed), dim=1)
 
