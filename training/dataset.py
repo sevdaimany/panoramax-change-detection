@@ -36,19 +36,19 @@ class ChangeDetectionDataset(Dataset):
         self.data_files = sorted(list(self.precomputed_dir.glob("*.pt")))
         
         print(f"[INFO] Initialized dataset with {len(self.data_files)} precomputed samples for split '{split}'")
-        print(f"[INFO] Loading {len(self.data_files)} files into RAM...")
+        # print(f"[INFO] Loading {len(self.data_files)} files into RAM...")
         # LOAD EVERYTHING INTO MEMORY ONCE
-        self.cached_data = [torch.load(f, map_location='cpu') for f in self.data_files]
+        # self.cached_data = [torch.load(f, map_location='cpu') for f in self.data_files]
 
     def __len__(self):
         return len(self.data_files)
 
     def __getitem__(self, idx):
         # Load the precomputed dictionary
-        # file_path = self.data_files[idx]
-        # item = torch.load(file_path, map_location='cpu')
-        # return item
-        return self.cached_data[idx]
+        file_path = self.data_files[idx]
+        item = torch.load(file_path, map_location='cpu')
+        return item
+        # return self.cached_data[idx]
 
 def change_detection_collate_fn(batch):
     """
@@ -72,7 +72,17 @@ def change_detection_collate_fn(batch):
                 # CRITICAL: If you used apply_resize=False and images are different sizes,
                 # torch.stack will fail. In that case, we fall back to a standard Python list.
                 batched_data[key] = values
-                
+
+        # List of tensors (e.g. features1/features2 — one tensor per layer)
+        elif isinstance(values[0], list) and isinstance(values[0][0], torch.Tensor):
+            # values is [B x [N_layers x tensor(C,H,W)]]
+            # transpose to [N_layers x [B x tensor(C,H,W)]] then stack each layer
+            n_layers = len(values[0])
+            batched_data[key] = [
+                torch.stack([values[b][i] for b in range(len(values))], dim=0)
+                for i in range(n_layers)
+            ]
+
         # 2. Handle Strings (Text Prompts, File Paths) or None values
         elif isinstance(values[0], str) or values[0] is None:
             # PyTorch can't tensor-ify strings or Nones, so we keep them as a list
@@ -265,8 +275,8 @@ def preprocess_dataset(configs, correspondence_extractor, depth_predictor, featu
                 save_depth_results(item["depth1"].cpu().numpy(), item["depth2"].cpu().numpy(), output_dir, idx, depth_model=depth_model)
                 print(f"Depth maps saved for {base_name}.")
 
-        # item['image1'] = item['image1'] / 255.0
-        # item['image2'] = item['image2'] / 255.0
+        item['image1'] = item['image1'] / 255.0
+        item['image2'] = item['image2'] / 255.0
 
         for key in ["intrinsics1", "intrinsics2", 
                 "rotation1", "rotation2",
@@ -291,7 +301,7 @@ def preprocess_dataset(configs, correspondence_extractor, depth_predictor, featu
             best_pts1 = item["points1"][:num_to_plot].cpu()
             best_pts2 = item["points2"][:num_to_plot].cpu()
             
-            plot_correspondences( item["image1"].cpu() / 255.0, item["image2"].cpu() / 255.0, best_pts1, best_pts2, 
+            plot_correspondences( item["image1"].cpu(), item["image2"].cpu(), best_pts1, best_pts2, 
                 save_path=os.path.join(output_dir, "correspondences", f"correspondences_{idx}_{configs.matching_model}.png")
             ) 
             print(f"  Correspondences visualization saved → {os.path.join(output_dir, 'correspondences', f'correspondences_{idx}_{configs.matching_model}.png')}\n")
