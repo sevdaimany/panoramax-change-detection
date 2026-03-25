@@ -392,15 +392,6 @@ class FeatureBackbone(nn.Module):
         self.use_dinov3 = args.use_dinov3
         self.register_hooks(args.vit_feature_layers)
 
-    # #DINOv2
-    # def register_hooks(self, hook_layers):
-    #     for index in hook_layers:
-    #         def _hook(module, input, output):
-    #             qkv = rearrange(output, "b n (t c) -> t b n c", t=3)
-    #             self._features.append(qkv[1])
-
-    #         self.model.blocks[index].attn.qkv.register_forward_hook(_hook)
-    # DINOv3
     def register_hooks(self, hook_layers):
         if self.use_dinov3:
             for index in hook_layers:
@@ -422,23 +413,6 @@ class FeatureBackbone(nn.Module):
         self.model._input_hw = x.shape[-2:] 
 
         self.model.forward_features(x)  # desired features will get stored in self._features
-        
-        # DINOv2
-        # output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
-        
-        # if self.use_dinov3:
-        #     # DINOv3
-        #     # We pass a single image from the batch through the patch embedder's Conv2D layer.
-        #     # This instantly calculates the mathematically perfect height and width of the grid
-        #     with torch.no_grad():
-        #         grid = self.model.patch_embed.proj(x[0:1])
-        #         h_feat, w_feat = grid.shape[2], grid.shape[3]
-            
-        #     # Pass the dynamic dimensions into your newly fixed block!
-        #     output = [self.sequence_to_spatial[i](feature, h_feat, w_feat) for i, feature in enumerate(self._features)]
-        # else:
-        #     # DINOv2
-        #     output = [self.sequence_to_spatial[i](feature) for i, feature in enumerate(self._features)]
 
         with torch.no_grad():
             grid = self.model.patch_embed.proj(x[0:1])
@@ -452,16 +426,6 @@ class FeatureBackbone(nn.Module):
         return output
 
 def build_model(args, frozen=True):
-    # Dinov2
-    # model = timm.create_model("vit_base_patch8_224_dino", 
-    #     pretrained=True,
-    #     dynamic_img_size=True # adapting with Panoramic resolution via RoPE!
-    #     )
-    # model = patch_vit_resolution(model, 
-    #     # image_hw=[224,224],
-    #     image_hw=None, # adapting with Panoramic resolution
-    #     stride=args.encoder.stride)
-
     if args.use_dinov3:
 
         # DINOv3 Base (Patch 16) dynamic_img_size=True enables native panoramic support via RoPE
