@@ -373,72 +373,80 @@ class FeatureRegisterationModule(nn.Module):
         return image1, image2, trasform_points_1_to_2, transform_points_2_to_1
 
     def forward(self, batch, image1, image2):
+        image1, image2, transform_points_1_to_2, transform_points_2_to_1 = self.register_features(batch, image1, image2, "3d")
 
-        reg_3d = [s == "3d" for s in batch["registration_strategy"]]
-        reg_2d = [s == "2d" for s in batch["registration_strategy"]]
-        reg_id = [s == "identity" for s in batch["registration_strategy"]]
-        image1_3d, image2_3d, trasform_points_1_to_2_3d, transform_points_2_to_1_3d = self.register_features(slice_batch_given_bool_array(batch, reg_3d), image1[reg_3d], image2[reg_3d], "3d")
-        image1_2d, image2_2d, trasform_points_1_to_2_2d, transform_points_2_to_1_2d = self.register_features(slice_batch_given_bool_array(batch, reg_2d), image1[reg_2d], image2[reg_2d], "2d")
-        image1_id, image2_id, trasform_points_1_to_2_id, transform_points_2_to_1_id = self.register_features(slice_batch_given_bool_array(batch, reg_id), image1[reg_id], image2[reg_id], "identity")
-
-        image1 = torch.zeros_like(image1)
-        image2 = torch.zeros_like(image2)
-
-        def transform_points_1_to_2(points, index_in_batch):
-
-            if reg_3d[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_3d[i]:
-                        actual_index += 1
-                return trasform_points_1_to_2_3d(points, actual_index)
-            elif reg_2d[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_2d[i]:
-                        actual_index += 1
-                return trasform_points_1_to_2_2d(points, actual_index)
-            elif reg_id[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_id[i]:
-                        actual_index += 1
-                return trasform_points_1_to_2_id(points, actual_index)
-
-        def transform_points_2_to_1(points, index_in_batch):
-            if reg_3d[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_3d[i]:
-                        actual_index += 1
-                return transform_points_2_to_1_3d(points, actual_index)
-            elif reg_2d[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_2d[i]:
-                        actual_index += 1
-                return transform_points_2_to_1_2d(points, actual_index)
-            elif reg_id[index_in_batch]:
-                actual_index = 0
-                for i in range(index_in_batch):
-                    if reg_id[i]:
-                        actual_index += 1
-                return transform_points_2_to_1_id(points, actual_index)
-
-        if len(image1_3d) > 0:
-            image1[reg_3d] = image1_3d
-            image2[reg_3d] = image2_3d
-        if len(image1_2d) > 0:
-            image1[reg_2d] = image1_2d
-            image2[reg_2d] = image2_2d
-        if len(image1_id) > 0:
-            image1[reg_id] = image1_id
-            image2[reg_id] = image2_id
-
-        batch["transform_points_1_to_2"] = transform_points_1_to_2
-        batch["transform_points_2_to_1"] = transform_points_2_to_1
+        batch["transform_points_1_to_2"] = lambda points, index: transform_points_1_to_2(points, index)
+        batch["transform_points_2_to_1"] = lambda points, index: transform_points_2_to_1(points, index)
 
         return image1, image2
+
+    # def forward(self, batch, image1, image2):
+
+    #     reg_3d = [s == "3d" for s in batch["registration_strategy"]]
+    #     reg_2d = [s == "2d" for s in batch["registration_strategy"]]
+    #     reg_id = [s == "identity" for s in batch["registration_strategy"]]
+    #     image1_3d, image2_3d, trasform_points_1_to_2_3d, transform_points_2_to_1_3d = self.register_features(slice_batch_given_bool_array(batch, reg_3d), image1[reg_3d], image2[reg_3d], "3d")
+    #     image1_2d, image2_2d, trasform_points_1_to_2_2d, transform_points_2_to_1_2d = self.register_features(slice_batch_given_bool_array(batch, reg_2d), image1[reg_2d], image2[reg_2d], "2d")
+    #     image1_id, image2_id, trasform_points_1_to_2_id, transform_points_2_to_1_id = self.register_features(slice_batch_given_bool_array(batch, reg_id), image1[reg_id], image2[reg_id], "identity")
+
+    #     image1 = torch.zeros_like(image1)
+    #     image2 = torch.zeros_like(image2)
+
+    #     def transform_points_1_to_2(points, index_in_batch):
+
+    #         if reg_3d[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_3d[i]:
+    #                     actual_index += 1
+    #             return trasform_points_1_to_2_3d(points, actual_index)
+    #         elif reg_2d[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_2d[i]:
+    #                     actual_index += 1
+    #             return trasform_points_1_to_2_2d(points, actual_index)
+    #         elif reg_id[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_id[i]:
+    #                     actual_index += 1
+    #             return trasform_points_1_to_2_id(points, actual_index)
+
+    #     def transform_points_2_to_1(points, index_in_batch):
+    #         if reg_3d[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_3d[i]:
+    #                     actual_index += 1
+    #             return transform_points_2_to_1_3d(points, actual_index)
+    #         elif reg_2d[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_2d[i]:
+    #                     actual_index += 1
+    #             return transform_points_2_to_1_2d(points, actual_index)
+    #         elif reg_id[index_in_batch]:
+    #             actual_index = 0
+    #             for i in range(index_in_batch):
+    #                 if reg_id[i]:
+    #                     actual_index += 1
+    #             return transform_points_2_to_1_id(points, actual_index)
+
+    #     if len(image1_3d) > 0:
+    #         image1[reg_3d] = image1_3d
+    #         image2[reg_3d] = image2_3d
+    #     if len(image1_2d) > 0:
+    #         image1[reg_2d] = image1_2d
+    #         image2[reg_2d] = image2_2d
+    #     if len(image1_id) > 0:
+    #         image1[reg_id] = image1_id
+    #         image2[reg_id] = image2_id
+
+    #     batch["transform_points_1_to_2"] = transform_points_1_to_2
+    #     batch["transform_points_2_to_1"] = transform_points_2_to_1
+
+    #     return image1, image2
 
 
 def estimate_Rt_using_camera_parameters(intrinsics1, intrinsics2, rotation1, rotation2, position1, position2):
