@@ -11,14 +11,6 @@ dependencies = [
 ]
 
 [tool.setuptools]
-package-dir = { "" = "src", "romatch" = "src/vendor/RoMa/romatch", "unidepth" = "src/vendor/UniDepth/unidepth", "SuperGluePretrainedNetwork" = "src/vendor/SuperGluePretrainedNetwork" }
+package-dir = { "" = "src", "romatch" = "src/vendor/RoMa/romatch", "unidepth" = "src/vendor/UniDepth/unidepth", "DAP" = "src/vendor/DAP", "romav2" = "src/vendor/RoMaV2/src/romav2"}
 
-[tool.setuptools.packages.find]
-where = ["src"]
-include = [
-  "cyws360*",
-  "romatch*",
-  "unidepth*",
-  "SuperGluePretrainedNetwork*"
-]
-exclude = ["vendor*"]
+packages = ["cyws360", "romatch", "unidepth", "DAP", "romav2"]
