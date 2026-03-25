@@ -36,10 +36,15 @@ class DecoderBlock(nn.Module):
         self.attention2 = md.Attention(attention_type, in_channels=out_channels)
 
     def forward(self, x, skip=None):
-        x = F.interpolate(x, scale_factor=2, mode="nearest")
+        # fix size mismatch for panorma images due to rounding in downsampling
+        # x = F.interpolate(x, scale_factor=2, mode="nearest")
         if skip is not None:
+            x = F.interpolate(x, size=skip.shape[2:], mode="nearest")
             x = torch.cat([x, skip], dim=1)
             x = self.attention1(x)
+        else:
+            x = F.interpolate(x, scale_factor=2, mode="nearest")
+            
         x = self.conv1(x)
         x = self.conv2(x)
         x = self.attention2(x)
