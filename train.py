@@ -1,3 +1,5 @@
+import os
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 import torch_compat_patch # remove it if not using romav2
 # import torch.multiprocessing as mp
 # mp.set_sharing_strategy('file_system')
@@ -21,6 +23,7 @@ import torchvision.utils as vutils
 import os
 import torch
 from DAP.test.infer import load_model as DAP_load_model
+from lightning.pytorch.strategies import DDPStrategy
 
 def print_config(configs):
     print("Current Configurations:")
@@ -91,7 +94,7 @@ def train():
         LearningRateMonitor(logging_interval="epoch"),
         ImagePredictionLogger(output_dir=configs.output_dir),
         PrintEpochMetricsCallback(),
-        SanityCheckCallback(output_dir=configs.output_dir),
+        # SanityCheckCallback(output_dir=configs.output_dir),
     ]
 
     trainer = pl.Trainer(
@@ -103,7 +106,7 @@ def train():
         gradient_clip_val=1.0, # Helps catch NaNs early
         num_sanity_val_steps=0,
         profiler="simple",
-        benchmark=True,
+        # benchmark=True,
         # strategy=DDPStrategy(find_unused_parameters=True), # Tell DDP to actively search for and ignore unused parameters
         # accumulate_grad_batches=4,
     )

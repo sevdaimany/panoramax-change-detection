@@ -8,7 +8,7 @@ decoder:
   downsampling_blocks: [[768, 512], [512, 512], [512, 512], [512, 512]]
   encoder_channels: [0, 768, 512, 512, 512, 512]
   decoder_channels: [256, 256, 128, 128, 64]
-batch_size: 1 # 8 -> 4 to reduce memory usage
+batch_size: 2 # 8 -> 2 to reduce memory usage
 num_dataloader_workers: 4
 lr: 0.0001
 weight_decay: 0.0005
@@ -31,7 +31,7 @@ intraclasse: False
 use_magsac: True
 
 output_dir: "training_artifacts"
-run_debug_saving_warped_images: True
+run_debug_saving_warped_images: False
 panorama_mode: True
 depth_model: 'dap' # 'unidepth' or 'dap'
 matching_model: 'romav2' # 'superglue' or 'romav2' or 'roma'

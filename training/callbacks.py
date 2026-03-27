@@ -106,6 +106,8 @@ class PrintEpochMetricsCallback(Callback):
         print(f"  Val   Loss : {fmt('val_loss')}")
         print(f"  Val   mAP  : {fmt('val_mAP')}")
         print(f"  Val mAP@50 : {fmt('val_mAP_50')}") 
+        print(f"  Val mAP@75 : {fmt('val_mAP_75')}") 
+
         print(f"{'='*70}\n")
 
 class SanityCheckCallback(Callback):
