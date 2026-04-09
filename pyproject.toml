@@ -11,6 +11,6 @@ dependencies = [
 ]
 
 [tool.setuptools]
-package-dir = { "" = "src", "romatch" = "src/vendor/RoMa/romatch", "unidepth" = "src/vendor/UniDepth/unidepth", "DAP" = "src/vendor/DAP", "romav2" = "src/vendor/RoMaV2/src/romav2"}
+package-dir = { "" = "src", "romatch" = "src/vendor/RoMa/romatch", "unidepth" = "src/vendor/UniDepth/unidepth", "DAP" = "src/vendor/DAP", "romav2" = "src/vendor/RoMaV2/src/romav2", "mapanything" = "src/vendor/map-anything/mapanything", "depth_anything_3" = "src/vendor/Depth-Anything-3/src/depth_anything_3"}
 
-packages = ["cyws360", "romatch", "unidepth", "DAP", "romav2"]
+packages = ["cyws360", "romatch", "unidepth", "DAP", "romav2", "mapanything", "depth_anything_3"]
