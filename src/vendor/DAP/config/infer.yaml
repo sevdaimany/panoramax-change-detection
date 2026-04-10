@@ -4,7 +4,7 @@ model:
     midas_model_type: vitl         
     fine_tune_type: hypersim       
     min_depth: 0.01
-    max_depth: 1.0
+    max_depth: 100.0 # changed from 1.0
     train_decoder: True
 
 
