@@ -20,11 +20,13 @@ import DAP.test.infer as DAP_infer
 from DAP.test.infer import load_model as DAP_load_model
 import yaml
 from easydict import EasyDict
-import time
 from cyws360.registeration_module import estimate_Rt_using_points_panorama
+from cyws360.registeration_module import FeatureRegisterationModule
+import copy
+import torchvision.utils as vutils
 
 
-class ExtrinsicEstimator:
+class CameraPoseEstimator:
     def __init__(self, cfg, device):
         self.device = device
         self.cfg = cfg
@@ -38,7 +40,11 @@ class ExtrinsicEstimator:
         else:
             self.model = DepthAnything3.from_pretrained(self.cfg['depthanything_model_name']).to(self.device)
             self.model_name = "depthanything3"
-        print(f'[INFO] Initialized ExtrinsicEstimator with model "{self.model_name}" on device "{self.device}".')
+        print(f'[INFO] Initialized CameraPoseEstimator with model "{self.model_name}" on device "{self.device}".')
+
+        # for occlusion
+        self.dfrm_module = FeatureRegisterationModule(cfg, intraclasse=False).to(device)
+        self.depth_predictor = DAP_depth_estimation(cfg)
 
     def get_intrinsic_matrix(self, fov_degrees):
         '''
@@ -83,7 +89,7 @@ class ExtrinsicEstimator:
             
         return offsets
     
-    def extract_horizontal_cubemap_faces(self, panorama_image, output_dir=None, image_name=None, save_results=False):
+    def extract_horizontal_cubemap_faces(self, panorama_image, sequence_id, output_dir=None, image_name=None, save_results=False):
         """
         Extract N overlapping horizontal perspective views from the panorama.
         """
@@ -109,11 +115,11 @@ class ExtrinsicEstimator:
             faces_dict[name] = face
 
         if save_results and output_dir and image_name:
-            self.save_faces_as_images(faces_dict, output_dir=output_dir, image_name=image_name)
+            self.save_faces_as_images(faces_dict, output_dir=output_dir, image_name=image_name, sequence_id=sequence_id)
 
         return faces_dict
 
-    def save_faces_as_images(self, faces_dict, output_dir, image_name):
+    def save_faces_as_images(self, faces_dict, output_dir, image_name, sequence_id):
         '''
         save the cubemap faces in one plot for visualization
         '''
@@ -126,8 +132,8 @@ class ExtrinsicEstimator:
             start_x = i * (self.face_size + border_size)
             grid_image[:, start_x:start_x + self.face_size] = face_images[i]
 
-        cv2.imwrite(os.path.join(output_dir, self.cfg['sequence_id'], 'cubemaps', f'{image_name}_cubemap_faces.png'), grid_image)
-        print(f'[INFO] Saved cubemap faces for {image_name} to {os.path.join(output_dir, self.cfg["sequence_id"], "cubemaps", f"{image_name}_cubemap_faces.png")}')
+        cv2.imwrite(os.path.join(output_dir, sequence_id, 'cubemaps', f'{image_name}_cubemap_faces.png'), grid_image)
+        print(f'[INFO] Saved cubemap faces for {image_name} to {os.path.join(output_dir, sequence_id, "cubemaps", f"{image_name}_cubemap_faces.png")}')
 
     def inference_mapanything(self, face_images):
         '''
@@ -257,14 +263,14 @@ class ExtrinsicEstimator:
         final_RT[:3, 3] = final_translation
         return final_RT
     
-    def run(self, panorama_A, panorama_B, save_results=False, output_dir=None, image_names=None):
+    def run(self, panorama_A, panorama_B, sequence_id, save_results=False, output_dir=None, image_names=None):
         """
         Main function to estimate the transformation between two panoramas.
         """
 
         # Step 1: Extract cubemap faces from both panoramas
-        faces_A = self.extract_horizontal_cubemap_faces(panorama_A, output_dir, image_names[0] if image_names else None, save_results)
-        faces_B = self.extract_horizontal_cubemap_faces(panorama_B, output_dir, image_names[1] if image_names else None, save_results)
+        faces_A = self.extract_horizontal_cubemap_faces(panorama_A, sequence_id, output_dir, image_names[0] if image_names else None, save_results)
+        faces_B = self.extract_horizontal_cubemap_faces(panorama_B, sequence_id, output_dir, image_names[1] if image_names else None, save_results)
 
         combined_faces = list(faces_A.values()) + list(faces_B.values())
 
@@ -289,13 +295,79 @@ class ExtrinsicEstimator:
             print("!! [ERROR] Could not compute relative pose due to missing valid centers.")
             return None, None
 
-        Rt_1_to_2 = np.linalg.inv(panorama_pose_A) @ panorama_pose_B
-        Rt_2_to_1 = np.linalg.inv(panorama_pose_B) @ panorama_pose_A
+        # CORRECTED: 
+        Rt_1_to_2 = np.linalg.inv(panorama_pose_B) @ panorama_pose_A
+        Rt_2_to_1 = np.linalg.inv(panorama_pose_A) @ panorama_pose_B
 
         Rt_1_to_2_tensor = torch.tensor(Rt_1_to_2, dtype=torch.float32)
         Rt_2_to_1_tensor = torch.tensor(Rt_2_to_1, dtype=torch.float32)
         
         return Rt_1_to_2_tensor, Rt_2_to_1_tensor
+    
+    def generate_occlusion_mask(self, panorama_A_path, panorama_B_path, sequence_id, save_dir, Rt_1_to_2_tensor=None, Rt_2_to_1_tensor=None, model_name=None, batch=None):
+
+        IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406], device=self.device).view(3,1,1)
+        IMAGENET_STD  = torch.tensor([0.229, 0.224, 0.225], device=self.device).view(3,1,1)
+
+        def denorm(img):
+            return (img * IMAGENET_STD + IMAGENET_MEAN).clamp(0,1)
+
+        panorama_A = cv2.imread(panorama_A_path)
+        panorama_B = cv2.imread(panorama_B_path)
+        h, w, _ = panorama_A.shape
+
+        if batch is None:
+            batch = prepare_batch(panorama_A_path, panorama_B_path, self.cfg, self.depth_predictor, None, self.device)
+
+        visibility = torch.ones((1, 1, h, w), requires_grad=False).type_as(batch['image1'])
+        # add visibility to image
+        image1_with_visibility = torch.cat([batch['image1'], visibility], dim=1)
+        image2_with_visibility = torch.cat([batch['image2'], visibility], dim=1)
+
+        K1_inv = torch.eye(3).unsqueeze(0).repeat(1, 1, 1).type_as(batch['image1'])
+        K2_inv = torch.eye(3).unsqueeze(0).repeat(1, 1, 1).type_as(batch['image2'])
+
+        if Rt_1_to_2_tensor is None or Rt_2_to_1_tensor is None:
+            Rt_1_to_2_tensor, Rt_2_to_1_tensor = self.run(panorama_A, panorama_B, sequence_id)
+
+        if Rt_1_to_2_tensor.dim() == 2:
+            Rt_1_to_2_tensor = Rt_1_to_2_tensor.unsqueeze(0)
+        if Rt_2_to_1_tensor.dim() == 2:
+            Rt_2_to_1_tensor = Rt_2_to_1_tensor.unsqueeze(0)
+
+        # Ensure they are on the correct device (GPU) to prevent Einsum crashes
+        Rt_1_to_2_tensor = Rt_1_to_2_tensor.to(self.device, dtype=batch['image1'].dtype)
+        Rt_2_to_1_tensor = Rt_2_to_1_tensor.to(self.device, dtype=batch['image2'].dtype)
+
+        image1_warped = self.dfrm_module.feature_warper.warp(image1_with_visibility, batch['depth1'], K1_inv, K2_inv, Rt_1_to_2_tensor)
+        image2_warped = self.dfrm_module.feature_warper.warp(image2_with_visibility, batch['depth2'], K2_inv, K1_inv, Rt_2_to_1_tensor)
+
+        # Extract RGB and visibility masks separately
+        image1_warped_rgb = image1_warped[:, :3, :, :]
+        visibility_mask_1 = image1_warped[:, -1:, :, :]
+
+        image2_warped_rgb = image2_warped[:, :3, :, :]
+        visibility_mask_2 = image2_warped[:, -1:, :, :]
+
+        # Save results
+        os.makedirs(save_dir, exist_ok=True)
+        i = 0 
+        # Make grids with only the 3-channel RGB images
+        side_by_side_1 = vutils.make_grid([denorm(batch['image2'][i]), denorm(batch['image1'][i]), denorm(image1_warped_rgb[i])], nrow=3, padding=5, pad_value=0.8)  
+        side_by_side_2 = vutils.make_grid([denorm(batch['image1'][i]), denorm(batch['image2'][i]), denorm(image2_warped_rgb[i])], nrow=3, padding=5, pad_value=0.8)
+
+        # Save Side-by-Side Images
+        if model_name is None:
+            model_name = ""
+        name = os.path.basename(panorama_A_path).split('.')[0]
+        vutils.save_image(side_by_side_1, os.path.join(save_dir, f"{name}{model_name}_side_by_side_1.png"))
+        vutils.save_image(side_by_side_2, os.path.join(save_dir, f"{name}{model_name}_side_by_side_2.png"))
+
+        # Save Occlusion Masks
+        vutils.save_image(visibility_mask_1[i], os.path.join(save_dir, f"{name}{model_name}_mask_1.png"))
+        vutils.save_image(visibility_mask_2[i], os.path.join(save_dir, f"{name}{model_name}_mask_2.png"))
+        print(f"\n[SUCCESS] Check the '{save_dir}' folder!")
+
     
     def plot_camera_frustum(self, ax, Rt_matrix, name, scale=0.5):
         """
@@ -348,7 +420,7 @@ class ExtrinsicEstimator:
         mpl_ip_center = to_mpl(ip_center)
         ax.plot([mpl_ip_center[0], mpl_up[0]], [mpl_ip_center[1], mpl_up[1]], [mpl_ip_center[2], mpl_up[2]], color='green', linewidth=3)
 
-    def verify_poses_visually(self, Rt_1_to_2, image_name, scale=1.0):
+    def verify_poses_visually(self, Rt_1_to_2, image_name, sequence_id, scale=1.0):
         """
         Creates an Isometric 3D plot of Panorama A and Panorama B using frustums.
         """
@@ -390,7 +462,7 @@ class ExtrinsicEstimator:
         # A beautiful isometric angle looking down slightly at the scene
         ax.view_init(elev=20, azim=-45)
 
-        save_path = os.path.join(self.cfg['output_dir_ext'], self.cfg['sequence_id'], "cubemaps", f'{image_name}_estimated_poses.png')
+        save_path = os.path.join(self.cfg['output_dir_ext'], sequence_id, "cubemaps", f'{image_name}_estimated_poses.png')
         plt.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f'[INFO] Saved 3D pose plot to {save_path}')
 
@@ -469,12 +541,7 @@ def DAP_depth_estimation(cfg):
     model, _ = DAP_load_model(config)
     return model
 
-def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predictor, correspondence_extractor, device):
-    """
-    Computes DFRM RT for two raw images.
-    """
-    print(f"\n{'='*50}\nEstimating DFRM RT on-the-fly...\n{'='*50}")
-    
+def prepare_batch(image_a_path, image_b_path, configs, depth_predictor, correspondence_extractor=None, device=None):
     item = {
         "image1_path": image_a_path,
         "image2_path": image_b_path,
@@ -518,10 +585,11 @@ def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predicto
     
     # 5. Correspondence Extraction
     print("[INFO] Extracting Correspondences...")
-    dummy_batch = {k: [v] for k, v in item.items()}
-    dummy_batch = correspondence_extractor(dummy_batch)
-    for k, v in dummy_batch.items():
-        item[k] = v[0]
+    if correspondence_extractor is not None:
+        dummy_batch = {k: [v] for k, v in item.items()}
+        dummy_batch = correspondence_extractor(dummy_batch)
+        for k, v in dummy_batch.items():
+            item[k] = v[0]
 
     # 6. Resizing & Final Normalization
     if configs.apply_resize:
@@ -540,7 +608,6 @@ def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predicto
 
     # 7. Package into Batch and Compute RT
     print("[INFO] Computing RT Matrix...")
-    time_start = time.time()
     batch = {}
     for k, v in item.items():
         if torch.is_tensor(v):
@@ -549,7 +616,17 @@ def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predicto
             batch[k] = torch.tensor([v], dtype=torch.float32).to(device)
         else:
             batch[k] = [v]
+    
+    return batch
 
+
+def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predictor, correspondence_extractor, device):
+    """
+    Computes DFRM RT for two raw images.
+    """
+    print(f"\n{'='*50}\nEstimating DFRM RT on-the-fly...\n{'='*50}")
+    batch = prepare_batch(image_a_path, image_b_path, configs, depth_predictor, correspondence_extractor, device)
+    
     K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_Rt_using_points_panorama(
         batch["points1"],
         batch["points2"],
@@ -557,18 +634,15 @@ def estimate_dfrm_raw_images(image_a_path, image_b_path, configs, depth_predicto
         batch["depth2"],
     )
     
-    print(f"[INFO] RT Computation took {time.time() - time_start:.2f} seconds.")
-    
     return batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1
 
 
-def compare_RT_computed(image_a_path, image_b_path, cfg, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, device):
+def compare_RT_computed(image_a_path, image_b_path, sequence_id, cfg, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, device):
     """
-    Compares the RT computed by DFRM and the ExtrinsicEstimator (using MapAnything or DepthAnything3).
+    Compares the RT computed by DFRM and the CameraPoseEstimator (using MapAnything or DepthAnything3).
     """
-    print(f"\n{'='*50}\nComparing DFRM RT with ExtrinsicEstimator...\n{'='*50}")
+    print(f"\n{'='*50}\nComparing DFRM RT with CameraPoseEstimator...\n{'='*50}")
     output_dir = cfg['output_dir_ext']
-    sequence_id = cfg['sequence_id']
     os.makedirs(os.path.join(output_dir, sequence_id, 'cubemaps'), exist_ok=True)
     
     # 1. Compute DFRM RT
@@ -585,63 +659,143 @@ def compare_RT_computed(image_a_path, image_b_path, cfg, estimator_da3, estimato
     cv2.imwrite(os.path.join(output_dir, sequence_id, 'cubemaps', panorama_b_name), panorama_B)
 
     # 3. Compute Extrinsic Estimation RT (using MapAnything and DepthAnything3)
-    Rt_ext_1_to_2_mapanything, Rt_ext_2_to_1_mapanything = estimator_mapanything.run(panorama_A, panorama_B,
+    Rt_ext_1_to_2_mapanything, Rt_ext_2_to_1_mapanything = estimator_mapanything.run(panorama_A, panorama_B, sequence_id,
                                                                                                         save_results=True, 
                                                                                                         output_dir=output_dir, 
                                                                                                         image_names=[os.path.basename(image_a_path).split('.')[0], os.path.basename(image_b_path).split('.')[0]])
-    Rt_ext_1_to_2_depthanything, Rt_ext_2_to_1_depthanything = estimator_da3.run(panorama_A, panorama_B)
+    Rt_ext_1_to_2_depthanything, Rt_ext_2_to_1_depthanything = estimator_da3.run(panorama_A, panorama_B, sequence_id)
     # 4. Print Results
     print("\n--- DFRM Estimated RT from Panorama A to B ---")
-    print(Rt_dfrm_1_to_2.cpu().numpy())
-    if Rt_dfrm_1_to_2 is not None:
-        estimator_mapanything.verify_poses_visually(Rt_dfrm_1_to_2[0].cpu().numpy(), scale = 0.5, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_dfrm')
-        estimator_mapanything.print_human_readable_pose(Rt_dfrm_1_to_2[0], name="Pano A ➔ Pano B")
+    print(Rt_dfrm_2_to_1.cpu().numpy())
+    if Rt_dfrm_2_to_1 is not None:
+        estimator_mapanything.verify_poses_visually(Rt_dfrm_2_to_1[0].cpu().numpy(),sequence_id=sequence_id, scale = 0.5, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_dfrm')
+        estimator_mapanything.print_human_readable_pose(Rt_dfrm_2_to_1[0], name="Pano A ➔ Pano B")
     
-    print("\n--- ExtrinsicEstimator (MapAnything) Estimated RT from Panorama A to B ---")
-    print(Rt_ext_1_to_2_mapanything.cpu().numpy())
-    if Rt_ext_1_to_2_mapanything is not None:
-        estimator_mapanything.verify_poses_visually(Rt_ext_1_to_2_mapanything.cpu().numpy(), scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_mapanything')
-        estimator_mapanything.print_human_readable_pose(Rt_ext_1_to_2_mapanything, name="Pano A ➔ Pano B")
+    print("\n--- CameraPoseEstimator (MapAnything) Estimated RT from Panorama A to B ---")
+    print(Rt_ext_2_to_1_mapanything.cpu().numpy())
+    if Rt_ext_2_to_1_mapanything is not None:
+        estimator_mapanything.verify_poses_visually(Rt_ext_2_to_1_mapanything.cpu().numpy(), sequence_id=sequence_id, scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_mapanything')
+        estimator_mapanything.print_human_readable_pose(Rt_ext_2_to_1_mapanything, name="Pano A ➔ Pano B")
 
 
-    print("\n--- ExtrinsicEstimator (DepthAnything3) Estimated RT from Panorama A to B ---")
-    print(Rt_ext_1_to_2_depthanything.cpu().numpy())
-    if Rt_ext_1_to_2_depthanything is not None:
-        estimator_mapanything.verify_poses_visually(Rt_ext_1_to_2_depthanything.cpu().numpy(), scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_depthanything')
-        estimator_mapanything.print_human_readable_pose(Rt_ext_1_to_2_depthanything, name="Pano A ➔ Pano B")
+    print("\n--- CameraPoseEstimator (DepthAnything3) Estimated RT from Panorama A to B ---")
+    print(Rt_ext_2_to_1_depthanything.cpu().numpy())
+    if Rt_ext_2_to_1_depthanything is not None:
+        estimator_mapanything.verify_poses_visually(Rt_ext_2_to_1_depthanything.cpu().numpy(), sequence_id=sequence_id, scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}_depthanything')
+        estimator_mapanything.print_human_readable_pose(Rt_ext_2_to_1_depthanything, name="Pano A ➔ Pano B")
+
+def compare_occlusion_masks(image_a_path, image_b_path, sequence_id, save_dir):
+    """
+    Compares the occlusion masks generated by DFRM and CameraPoseEstimator.
+    """
+    print(f"\n{'='*50}\nComparing Occlusion Masks...\n{'='*50}")
+    config_file = "config.yml"
+    args = get_easy_dict_from_yaml_file(config_file)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    cfg_mapanything = EasyDict(copy.deepcopy(args))
+    cfg_mapanything['use_mapanything'] = True
+    estimator_mapanything = CameraPoseEstimator(cfg_mapanything, device='cuda')
+
+    cfg_da3 = EasyDict(copy.deepcopy(args))
+    cfg_da3['use_mapanything'] = False
+    estimator_da3 = CameraPoseEstimator(cfg_da3, device='cuda')
+
+    anorama_a_name = args['panorama_a_name']
+    panorama_b_name = args['panorama_b_name']
+
+    panorama_a_path = os.path.join(args['data_path_ext'], sequence_id, panorama_a_name)
+    panorama_b_path = os.path.join(args['data_path_ext'], sequence_id, panorama_b_name)
+
+    save_dir = os.path.join(args['output_dir_ext'], sequence_id, 'occlusion_masks')
+    # DFRM
+    correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
+    torch.set_float32_matmul_precision('highest')
+    batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_dfrm_raw_images(image_a_path, image_b_path, cfg_mapanything, estimator_mapanything.depth_predictor, correspondence_extractor, device)
+    estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, Rt_1_to_2_tensor=Rt_1_to_2, Rt_2_to_1_tensor=Rt_2_to_1, model_name="_dfrm")
+    
+    # MapAnything and DepthAnything3
+    estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, model_name="_mapanything")
+    estimator_da3.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, model_name="_depthanything3")
 
 
+
+# occlusion mask generation for a given panorama pair
 if __name__ == "__main__":
-    
-    # DFRM settings
 
     config_file = "config.yml"
     args = get_easy_dict_from_yaml_file(config_file)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
-    depth_predictor = DAP_depth_estimation(args)
+    # panorama_a_name = args['panorama_a_name']
+    # panorama_b_name = args['panorama_b_name']
+    # panorama_a_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_a_name)
+    # panorama_b_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_b_name)
+    # save_dir = os.path.join(args['output_dir_ext'], args['sequence_id'], 'occlusion_masks')
+    # # estimator_mapanything = CameraPoseEstimator(args, device='cuda')
+    # # estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir)
+    # compare_occlusion_masks(panorama_a_path, panorama_b_path, args['sequence_id'], save_dir)
 
-    cfg_mapanything = args.copy()
-    cfg_mapanything['use_mapanything'] = True
+    panorama_pairs = [
+        ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+        ('01_to_02_buildings_after.png', '01_to_02_buildings_before.png'),
+         ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+    ]
 
-    cfg_da3 = args.copy()
-    cfg_da3['use_mapanything'] = False
+    sequence_ids = [
+        "2a0047d3-8cb0-47e9-ab51-2b59af8b0b5a",
+       "e2851a09-cc55-488a-a230-648e37feaf8b",
+        "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d", 
+    ]
 
-    estimator_mapanything = ExtrinsicEstimator(cfg_mapanything, device='cuda')
-    estimator_da3 = ExtrinsicEstimator(cfg_da3, device='cuda')
-
-    panorama_a_name = args['panorama_a_name']
-    panorama_b_name = args['panorama_b_name']
-
-    panorama_a_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_a_name)
-    panorama_b_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_b_name)
-
-    compare_RT_computed(panorama_a_path, panorama_b_path, args, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, 'cuda')
-
+    for seq_id , (panorama_a_name, panorama_b_name) in zip(sequence_ids, panorama_pairs):
+        print(f"\n\n{'#'*80}\nProcessing Sequence: {seq_id}, Panoramas: {panorama_a_name} -> {panorama_b_name}\n{'#'*80}\n")
+        panorama_a_path = os.path.join(args['data_path_ext'], seq_id, panorama_a_name)
+        panorama_b_path = os.path.join(args['data_path_ext'], seq_id, panorama_b_name)
+        save_dir = os.path.join(args['output_dir_ext'], seq_id, 'occlusion_masks')
+        compare_occlusion_masks(panorama_a_path, panorama_b_path, seq_id, save_dir)
 
 
 
 
+
+# # compare DFRM RT with CameraPoseEstimator RT on the same panorama pair
+# if __name__ == "__main__":
+    
+#     # DFRM settings
+#     config_file = "config.yml"
+#     args = get_easy_dict_from_yaml_file(config_file)
+#     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+#     correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
+#     depth_predictor = DAP_depth_estimation(args)
+
+#     cfg_mapanything = EasyDict(copy.deepcopy(args))
+#     cfg_mapanything['use_mapanything'] = True
+#     estimator_mapanything = CameraPoseEstimator(cfg_mapanything, device='cuda')
+
+#     cfg_da3 = EasyDict(copy.deepcopy(args))
+#     cfg_da3['use_mapanything'] = False
+#     estimator_da3 = CameraPoseEstimator(cfg_da3, device='cuda')
+
+#     panorama_pairs = [
+#         ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+#         ('01_to_02_buildings_after.png', '01_to_02_buildings_before.png'),
+#          ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+#     ]
+
+#     sequence_ids = [
+#         "2a0047d3-8cb0-47e9-ab51-2b59af8b0b5a",
+#        "e2851a09-cc55-488a-a230-648e37feaf8b",
+#         "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d", 
+#     ]
+
+#     for seq_id , (panorama_a_name, panorama_b_name) in zip(sequence_ids, panorama_pairs):
+#         print(f"\n\n{'#'*80}\nProcessing Sequence: {seq_id}, Panoramas: {panorama_a_name} -> {panorama_b_name}\n{'#'*80}\n")
+#         panorama_a_path = os.path.join(args['data_path_ext'], seq_id, panorama_a_name)
+#         panorama_b_path = os.path.join(args['data_path_ext'], seq_id, panorama_b_name)
+#         compare_RT_computed(panorama_a_path, panorama_b_path, seq_id, args, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, 'cuda')    
+
+
+# run on of the methods to estimate the relative pose between two panoramas and visualize the results
 # if __name__ == "__main__":
 #     # Example usage
 #     cfg = {
@@ -660,7 +814,7 @@ if __name__ == "__main__":
 #     print(f"[INFO] FOV: {cfg['fov_degrees']} degrees")
 #     print(f"[INFO] Translation Tolerance: {cfg['translation_tolerance']} units")
 
-#     estimator = ExtrinsicEstimator(cfg, device='cuda')
+#     estimator = CameraPoseEstimator(cfg, device='cuda')
     
 #     panorama_a_name = '01_to_03_buildings_after.png'
 #     panorama_b_name = '01_to_03_buildings_before.png'
@@ -673,7 +827,7 @@ if __name__ == "__main__":
 #     print(f'[INFO] Loaded panorama A from with shape {panorama_A.shape}')
 #     print(f'[INFO] Loaded panorama B from with shape {panorama_B.shape}')
 
-#     Rt_1_to_2, Rt_2_to_1 = estimator.run(panorama_A, panorama_B, save_results=True, output_dir=cfg['output_dir'], image_names=[panorama_a_name.split('.')[0], panorama_b_name.split('.')[0]])
+#     Rt_1_to_2, Rt_2_to_1 = estimator.run(panorama_A, panorama_B, cfg['sequence_id'], save_results=True, output_dir=cfg['output_dir'], image_names=[panorama_a_name.split('.')[0], panorama_b_name.split('.')[0]])
     
 #     if save_results:
 #         output_dir = cfg['output_dir']
@@ -681,7 +835,7 @@ if __name__ == "__main__":
 #         cv2.imwrite(os.path.join(output_dir, cfg['sequence_id'], 'cubemaps', panorama_b_name), panorama_B)
 
 #         if Rt_1_to_2 is not None:
-#             estimator.verify_poses_visually(Rt_1_to_2.cpu().numpy(), scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}')
+#             estimator.verify_poses_visually(Rt_1_to_2.cpu().numpy(), sequence_id=cfg['sequence_id'], scale = 1, image_name=f'{panorama_a_name.split(".")[0]}_to_{panorama_b_name.split(".")[0]}')
 #             estimator.print_human_readable_pose(Rt_1_to_2, name="Pano A ➔ Pano B")
 #     print("Estimated Rt from Panorama B to A:\n", Rt_2_to_1)
 #     print("Estimated Rt from Panorama A to B:\n", Rt_1_to_2)
