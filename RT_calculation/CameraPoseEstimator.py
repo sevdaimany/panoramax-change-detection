@@ -701,80 +701,32 @@ def compare_occlusion_masks(image_a_path, image_b_path, sequence_id, save_dir):
     cfg_da3['use_mapanything'] = False
     estimator_da3 = CameraPoseEstimator(cfg_da3, device='cuda')
 
-    anorama_a_name = args['panorama_a_name']
-    panorama_b_name = args['panorama_b_name']
-
-    panorama_a_path = os.path.join(args['data_path_ext'], sequence_id, panorama_a_name)
-    panorama_b_path = os.path.join(args['data_path_ext'], sequence_id, panorama_b_name)
-
     save_dir = os.path.join(args['output_dir_ext'], sequence_id, 'occlusion_masks')
     # DFRM
     correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
     torch.set_float32_matmul_precision('highest')
     batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_dfrm_raw_images(image_a_path, image_b_path, cfg_mapanything, estimator_mapanything.depth_predictor, correspondence_extractor, device)
-    estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, Rt_1_to_2_tensor=Rt_1_to_2, Rt_2_to_1_tensor=Rt_2_to_1, model_name="_dfrm")
+    estimator_mapanything.generate_occlusion_mask(image_a_path, image_b_path, sequence_id, save_dir, batch=batch, Rt_1_to_2_tensor=Rt_1_to_2, Rt_2_to_1_tensor=Rt_2_to_1, model_name="_dfrm")
     
     # MapAnything and DepthAnything3
-    estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, model_name="_mapanything")
-    estimator_da3.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir, batch=batch, model_name="_depthanything3")
+    estimator_mapanything.generate_occlusion_mask(image_a_path, image_b_path, sequence_id, save_dir, batch=batch, model_name="_mapanything")
+    estimator_da3.generate_occlusion_mask(image_a_path, image_b_path, sequence_id, save_dir, batch=batch, model_name="_depthanything3")
 
 
-
-# occlusion mask generation for a given panorama pair
-if __name__ == "__main__":
-
-    config_file = "config.yml"
-    args = get_easy_dict_from_yaml_file(config_file)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # panorama_a_name = args['panorama_a_name']
-    # panorama_b_name = args['panorama_b_name']
-    # panorama_a_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_a_name)
-    # panorama_b_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_b_name)
-    # save_dir = os.path.join(args['output_dir_ext'], args['sequence_id'], 'occlusion_masks')
-    # # estimator_mapanything = CameraPoseEstimator(args, device='cuda')
-    # # estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir)
-    # compare_occlusion_masks(panorama_a_path, panorama_b_path, args['sequence_id'], save_dir)
-
-    panorama_pairs = [
-        ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
-        ('01_to_02_buildings_after.png', '01_to_02_buildings_before.png'),
-         ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
-    ]
-
-    sequence_ids = [
-        "2a0047d3-8cb0-47e9-ab51-2b59af8b0b5a",
-       "e2851a09-cc55-488a-a230-648e37feaf8b",
-        "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d", 
-    ]
-
-    for seq_id , (panorama_a_name, panorama_b_name) in zip(sequence_ids, panorama_pairs):
-        print(f"\n\n{'#'*80}\nProcessing Sequence: {seq_id}, Panoramas: {panorama_a_name} -> {panorama_b_name}\n{'#'*80}\n")
-        panorama_a_path = os.path.join(args['data_path_ext'], seq_id, panorama_a_name)
-        panorama_b_path = os.path.join(args['data_path_ext'], seq_id, panorama_b_name)
-        save_dir = os.path.join(args['output_dir_ext'], seq_id, 'occlusion_masks')
-        compare_occlusion_masks(panorama_a_path, panorama_b_path, seq_id, save_dir)
-
-
-
-
-
-# # compare DFRM RT with CameraPoseEstimator RT on the same panorama pair
+# # occlusion mask generation for a given panorama pair, not completely debugged
 # if __name__ == "__main__":
-    
-#     # DFRM settings
+
 #     config_file = "config.yml"
 #     args = get_easy_dict_from_yaml_file(config_file)
 #     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-#     correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
-#     depth_predictor = DAP_depth_estimation(args)
-
-#     cfg_mapanything = EasyDict(copy.deepcopy(args))
-#     cfg_mapanything['use_mapanything'] = True
-#     estimator_mapanything = CameraPoseEstimator(cfg_mapanything, device='cuda')
-
-#     cfg_da3 = EasyDict(copy.deepcopy(args))
-#     cfg_da3['use_mapanything'] = False
-#     estimator_da3 = CameraPoseEstimator(cfg_da3, device='cuda')
+#     # panorama_a_name = args['panorama_a_name']
+#     # panorama_b_name = args['panorama_b_name']
+#     # panorama_a_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_a_name)
+#     # panorama_b_path = os.path.join(args['data_path_ext'], args['sequence_id'], panorama_b_name)
+#     # save_dir = os.path.join(args['output_dir_ext'], args['sequence_id'], 'occlusion_masks')
+#     # # estimator_mapanything = CameraPoseEstimator(args, device='cuda')
+#     # # estimator_mapanything.generate_occlusion_mask(panorama_a_path, panorama_b_path, save_dir)
+#     # compare_occlusion_masks(panorama_a_path, panorama_b_path, args['sequence_id'], save_dir)
 
 #     panorama_pairs = [
 #         ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
@@ -792,7 +744,60 @@ if __name__ == "__main__":
 #         print(f"\n\n{'#'*80}\nProcessing Sequence: {seq_id}, Panoramas: {panorama_a_name} -> {panorama_b_name}\n{'#'*80}\n")
 #         panorama_a_path = os.path.join(args['data_path_ext'], seq_id, panorama_a_name)
 #         panorama_b_path = os.path.join(args['data_path_ext'], seq_id, panorama_b_name)
-#         compare_RT_computed(panorama_a_path, panorama_b_path, seq_id, args, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, 'cuda')    
+#         save_dir = os.path.join(args['output_dir_ext'], seq_id, 'occlusion_masks')
+#         compare_occlusion_masks(panorama_a_path, panorama_b_path, seq_id, save_dir)
+
+
+
+
+
+# compare DFRM RT with CameraPoseEstimator RT on the same panorama pair
+if __name__ == "__main__":
+    
+    # DFRM settings
+    config_file = "config.yml"
+    args = get_easy_dict_from_yaml_file(config_file)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    correspondence_extractor = CorrespondenceExtractor(matching_model=args.matching_model, use_magsac=args.use_magsac)
+    depth_predictor = DAP_depth_estimation(args)
+
+    cfg_mapanything = EasyDict(copy.deepcopy(args))
+    cfg_mapanything['use_mapanything'] = True
+    estimator_mapanything = CameraPoseEstimator(cfg_mapanything, device='cuda')
+
+    cfg_da3 = EasyDict(copy.deepcopy(args))
+    cfg_da3['use_mapanything'] = False
+    estimator_da3 = CameraPoseEstimator(cfg_da3, device='cuda')
+
+    # panorama_pairs = [
+    #     ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+    #     ('01_to_02_buildings_after.png', '01_to_02_buildings_before.png'),
+    #      ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+    # ]
+
+    # sequence_ids = [
+    #     "2a0047d3-8cb0-47e9-ab51-2b59af8b0b5a",
+    #    "e2851a09-cc55-488a-a230-648e37feaf8b",
+    #     "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d", 
+    # ]
+
+     panorama_pairs = [
+        ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+        ('01_to_02_buildings_after.png', '01_to_02_buildings_before.png'),
+         ('01_to_03_buildings_after.png', '01_to_03_buildings_before.png'),
+    ]
+
+    sequence_ids = [
+        "0b1aefa9-2a60-4ae7-a208-f6a934065086",
+    #    "e2851a09-cc55-488a-a230-648e37feaf8b",
+    #     "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d", 
+    ]
+
+    for seq_id , (panorama_a_name, panorama_b_name) in zip(sequence_ids, panorama_pairs):
+        print(f"\n\n{'#'*80}\nProcessing Sequence: {seq_id}, Panoramas: {panorama_a_name} -> {panorama_b_name}\n{'#'*80}\n")
+        panorama_a_path = os.path.join(args['data_path_ext'], seq_id, panorama_a_name)
+        panorama_b_path = os.path.join(args['data_path_ext'], seq_id, panorama_b_name)
+        compare_RT_computed(panorama_a_path, panorama_b_path, seq_id, args, estimator_da3, estimator_mapanything, depth_predictor, correspondence_extractor, 'cuda')    
 
 
 # run on of the methods to estimate the relative pose between two panoramas and visualize the results
