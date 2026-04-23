@@ -22,8 +22,6 @@ font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 dap_config_path: "src/vendor/DAP/config/infer.yaml"
 dap_load_weights_dir: "src/vendor/DAP/weights"
 
-load_weights_from: "./cyws-3d.ckpt"
-registration_strategy: "3d"
 input_size: [1536, 640]
 use_mask: True
 apply_resize: False
@@ -40,14 +38,11 @@ use_dinov3: True
 use_mapanything: True
 mapanything_model_name: "facebook/map-anything"
 depthanything_model_name: "depth-anything/DA3NESTED-GIANT-LARGE-1.1"
-translation_tolerance: 1
+translation_tolerance: 2
 face_size: 518
 num_views: 8  # (8 views = 45 degree steps)
 fov_degrees: 90.0
-output_dir_ext: 'results_extrinsic_estimation'
-data_path_ext: "/mnt/stores/store-DAI/pocs/simany/results_pipeline/v1.2/data/"
-# sequence_id: "2a0047d3-8cb0-47e9-ab51-2b59af8b0b5a"
-# sequence_id: "f7c00cfc-b1c2-4acc-9986-79f9bbc5941d"
-sequence_id: "e2851a09-cc55-488a-a230-648e37feaf8b" # little matching points for dfrm, almost no rotation + backward
-panorama_a_name: '01_to_02_buildings_after.png'
-panorama_b_name: '01_to_02_buildings_before.png'
+output_dir_ext: 'results_extrinsic_estimation_2'
+# data_path_ext: "/mnt/stores/store-DAI/pocs/simany/results_pipeline/v1.2/data/"
+data_path_ext: "diff_sequences"
+save_correspondences: True

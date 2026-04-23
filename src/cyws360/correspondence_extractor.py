@@ -111,7 +111,7 @@ class CorrespondenceExtractor(nn.Module):
                     confidence=self.magsac_confidence,
                     max_iters=self.magsac_max_iters
                 )
-                print('MAGSAC')
+                # print('MAGSAC')
             else:
                 kpts1, kpts2 = filter_out_bad_correspondences_using_ransac(
                     batch["registration_strategy"][i], kpts1, kpts2, 
