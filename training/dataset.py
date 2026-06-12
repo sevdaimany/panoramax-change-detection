@@ -1,6 +1,4 @@
-import torchvision.transforms.functional as TF
 from torch.utils.data import Dataset
-from PIL import Image
 import torch
 import os
 import json
@@ -10,135 +8,293 @@ import torch
 from utils import (
     read_image_as_tensor,
     normalise_image,
-    convert_kornia_transformation_matrix_to_normalised_coordinates,
-    plot_correspondences,
     undo_imagenet_normalization,
     read_image_as_pilrgb
 )
-from cyws360.segmentation import segment_image
-from cyws360.depthpromodule import depth,unidepths
-from pathlib import Path
-import matplotlib.pyplot as plt
-import DAP.test.infer as DAP_infer 
-from cyws360.registeration_module import estimate_Rt_using_points_panorama
 import time
+from torchvision.utils import save_image
+import glob
 
 
+images_name_list = ['02_prev_1.png', '03_center.png', '04_next_1.png']
+ 
+CHANGE_PAIRS = [
+    ('02_prev_1.png', '03_center_changed.png'),
+    ('03_center.png', '03_center_changed.png'),
+    ('03_center_changed.png', '04_next_1.png'),
+]
+ 
 
 class ChangeDetectionDataset(Dataset):
-    def __init__(self, precomputed_dir, split="train"):
+    
+    def __init__(self, data_path, pipeline_poses_dir, split_cities, input_size=None):
         """
-        precomputed_dir: The path where you saved the .pt files 
-                         (e.g., "output_dir/precomputed/train")
+        pipeline3_dir: Root of the images/labels (e.g., .../dataset_root)
+        pipeline2_dir: Root of the poses (e.g., .../pipeline_data)
         """
-        self.precomputed_dir = Path(precomputed_dir)
-        self.split = split        
-        self.data_files = sorted(list(self.precomputed_dir.glob("*.pt")))
-        
-        print(f"[INFO] Initialized dataset with {len(self.data_files)} precomputed samples for split '{split}'")
-        # print(f"[INFO] Loading {len(self.data_files)} files into RAM...")
-        # LOAD EVERYTHING INTO MEMORY ONCE
-        # self.cached_data = [torch.load(f, map_location='cpu') for f in self.data_files]
+
+        self.data_path = data_path
+        self.pipeline_poses_dir = pipeline_poses_dir
+        self.split_cities = split_cities
+        self._pose_cache = {}
+        self.samples = self._get_dataset_file_paths()
+        self.input_size = input_size 
+        print(f"[INFO] Initialized dataset with {len(self.samples)} samples for cities: {split_cities}")
 
     def __len__(self):
-        return len(self.data_files)
+        return len(self.samples)
+    
+    def _frame_path(self, sample_dir, name):
+        p = os.path.join(sample_dir, name)
+        return p if os.path.exists(p) else None
+ 
+    def _bbox_path(self, sample_dir, img_name):
+        clean_name = img_name.split('.')[0].replace('_changed', '')
+        p = os.path.join(sample_dir, f"{clean_name}_bbox.txt")
+        return p if os.path.exists(p) else None
+
+    def _pose_path(self, city_name, seq_id):
+        p = os.path.join(self.pipeline_poses_dir, city_name, seq_id, 'poses', 'relative_poses.npz')
+        return p if os.path.exists(p) else None
+    
+    def _depth_path(self, city_name, seq_id, img_name):
+        clean_name = img_name.split('.')[0].replace('_changed', '')
+        p = os.path.join(self.pipeline_poses_dir, city_name, seq_id, 'depth', f"{clean_name}.npz")
+        return p if os.path.exists(p) else None
+
+    def _get_dataset_file_paths(self):
+        samples = []
+        
+        if not os.path.exists(self.data_path):
+            print(f"[WARNING] Data path not found: {self.data_path}")
+            return samples
+
+        for city in self.split_cities:
+            city_dir = os.path.join(self.data_path, city)
+            
+            if not os.path.exists(city_dir):
+                print(f"[DEBUG] City folder not found in data path, skipping: {city}")
+                continue
+
+            meta_glob = os.path.join(city_dir, "*", "*", "metadata.json")
+            for meta_file in sorted(glob.glob(meta_glob)):
+                sample_dir = os.path.dirname(meta_file)
+                
+                try:
+                    with open(meta_file, "r") as f:
+                        meta = json.load(f)
+                except Exception as e:
+                    print(f"[WARNING] Could not read {meta_file}: {e}")
+                    continue
+
+                seq_id = meta.get("sequence_id")
+                class_name = meta.get("class_name", "")
+
+                raw_fwo = meta.get("frames_with_object", []) or []
+                
+                images_name_fwo = [img for img in images_name_list if img in raw_fwo]
+                images_name_fwo.append('03_center_changed.png')
+
+                pose_path = self._pose_path(city, seq_id)
+                if pose_path is None:
+                    print(f"[WARNING] Pose file not found for {city}/{seq_id}. Skipping sample.")
+                    continue
+
+                for img_a, img_b in CHANGE_PAIRS:
+                    if img_a not in images_name_fwo or img_b not in images_name_fwo:
+                        continue
+                        
+                    # 3. Streamlined dictionary appending
+                    samples.append({
+                        "image1_path": self._frame_path(sample_dir, img_a),
+                        "image2_path": self._frame_path(sample_dir, img_b),
+                        "label_path_1": self._bbox_path(sample_dir, img_a),
+                        "label_path_2": self._bbox_path(sample_dir, img_b),
+                        "meta_path": meta_file,
+                        "city": city,
+                        "seq_id": seq_id,
+                        "class_name": class_name,
+                        'pose_path': pose_path,
+                        'depth_path_1': self._depth_path(city, seq_id, img_a),
+                        'depth_path_2': self._depth_path(city, seq_id, img_b)
+                    })
+
+        print(f"[DEBUG] Built {len(samples)} samples "
+            f"({len(samples)//3 if samples else 0} centers x 3 pairs) for cities: {self.split_cities}.")
+        return samples
+
+    def _load_pose_file(self, pose_path):
+        if pose_path not in self._pose_cache:
+            with np.load(pose_path) as data:
+                self._pose_cache[pose_path] = {
+                    'pair_names': data['pair_names'].copy(),
+                    'relative_poses': data['relative_poses'].copy(),
+                }
+        return self._pose_cache[pose_path]
+
+    def _get_rt_from_pose_file(self, pose_path, img_a_name, img_b_name):
+        try:
+            clean_a = img_a_name.split('.')[0].replace('_changed', '')
+            clean_b = img_b_name.split('.')[0].replace('_changed', '')
+
+            if clean_a == clean_b:
+                return torch.eye(4, dtype=torch.float32), torch.eye(4, dtype=torch.float32)
+
+            pair_key_1 = f"{clean_a}__{clean_b}"
+            pair_key_2 = f"{clean_b}__{clean_a}"
+            # use the cached pose data to find the relative pose for this pair
+            pose_data = self._load_pose_file(pose_path)
+            pair_names = pose_data['pair_names']
+            relative_poses = pose_data['relative_poses']
+
+            idx_1_to_2 = np.where(pair_names == pair_key_1)[0]
+            idx_2_to_1 = np.where(pair_names == pair_key_2)[0]
+            Rt_1_to_2 = torch.tensor(relative_poses[idx_1_to_2[0]], dtype=torch.float32) if idx_1_to_2.size > 0 else None
+            Rt_2_to_1 = torch.tensor(relative_poses[idx_2_to_1[0]], dtype=torch.float32) if idx_2_to_1.size > 0 else None
+            if Rt_1_to_2 is not None and Rt_2_to_1 is not None:
+                return Rt_1_to_2, Rt_2_to_1
+            else:
+                return None, None
+        except Exception as e:
+            print(f"[ERROR] Could not load pose from {pose_path}: {e}")
+            return None
+        
+    def _get_depth_from_depth_file(self, depth_path):
+        """
+        Dynamically loads the depth map from Pipeline 2's output.
+        """
+        try:
+            with np.load(depth_path) as data:
+                depth_np = data['depth'] # Shape: [H, W]
+                # Convert to tensor and add a channel dimension -> [1, H, W]
+                depth_tensor = torch.tensor(depth_np, dtype=torch.float32).unsqueeze(0)
+                return depth_tensor
+        except Exception as e:
+            print(f"[ERROR] Could not load depth from {depth_path}: {e}")
+            return None
 
     def __getitem__(self, idx):
-        # Load the precomputed dictionary
-        file_path = self.data_files[idx]
-        item = torch.load(file_path, map_location='cpu')
+        item = self.samples[idx]
+        image1_pil = read_image_as_pilrgb(item['image1_path'])
+        image2_pil = read_image_as_pilrgb(item['image2_path'])
+
+        img1_tensor = read_image_as_tensor(image1_pil)
+        img2_tensor = read_image_as_tensor(image2_pil)      
+
+        # zero out the 25 percent of images bottom
+        h1, w1 = img1_tensor.shape[-2:]
+        h2, w2 = img2_tensor.shape[-2:]
+        img1_tensor[:, int(h1*0.77):, :] = 0
+        img2_tensor[:, int(h2*0.77):, :] = 0
+
+        img1_tensor = img1_tensor / 255.0
+        img2_tensor = img2_tensor / 255.0
+
+        item['image1'] = normalise_image(img1_tensor)
+        item['image2'] = normalise_image(img2_tensor)
+
+        item["depth1"] = self._get_depth_from_depth_file(item['depth_path_1'])
+        item["depth2"] = self._get_depth_from_depth_file(item['depth_path_2'])
+
+        if self.input_size is not None:
+            target_h, target_w = self.input_size
+            orig_h, orig_w = item['image1'].shape[-2:]
+            h_scale = target_h / orig_h
+            w_scale = target_w / orig_w
+            
+            bicubic = K.augmentation.Resize((target_h, target_w), resample=2, keepdim=True)
+            nearest  = K.augmentation.Resize((target_h, target_w), resample=0, align_corners=None, keepdim=True)
+            item['image1'] = bicubic(item['image1'])
+            item['image2'] = bicubic(item['image2'])
+            if item['depth1'] is not None:
+                item['depth1'] = nearest(item['depth1'])
+            if item['depth2'] is not None:
+                item['depth2'] = nearest(item['depth2'])
+        else:
+            h_scale, w_scale = 1.0, 1.0
+
+        # labels
+        boxes1, labels1 = parse_voc_bboxes(item["label_path_1"], w_scale, h_scale)
+        item["target_bbox_1"] = boxes1
+        item["target_bbox_labels1"] = labels1
+        
+        boxes2, labels2 = parse_voc_bboxes(item["label_path_2"], w_scale, h_scale)
+        item["target_bbox_2"] = boxes2
+        item["target_bbox_labels2"] = labels2
+    
+        # relative pose
+        item["K_inv_1"] = torch.eye(3, dtype=torch.float32)
+        item["K_inv_2"] = torch.eye(3, dtype=torch.float32)
+        image1_name = os.path.basename(item["image1_path"])
+        image2_name = os.path.basename(item["image2_path"])
+
+        Rt_1_to_2, Rt_2_to_1 = self._get_rt_from_pose_file(item['pose_path'], image1_name, image2_name)
+        
+        item["Rt_1_to_2"] = Rt_1_to_2 if Rt_1_to_2 is not None else torch.eye(4, dtype=torch.float32)
+        item["Rt_2_to_1"] = Rt_2_to_1 if Rt_2_to_1 is not None else torch.eye(4, dtype=torch.float32)
+
+    
+
+        images_shape = item["image1"].shape[-2:]
+        target_shape = self.input_size if self.input_size is not None else images_shape
+        # print(f"[DEBUG] Final image shape for sample {idx}: {target_shape}, original: {item['image1'].shape} (scale: {h_scale:.2f}x{w_scale:.2f})")
+        item["query_metadata"] = {
+            "img_shape": target_shape,
+            "ori_shape": images_shape,
+            "pad_shape": target_shape,
+            "scale_factor": (target_shape[0] / images_shape[0], target_shape[1] / images_shape[1]),
+            "border": np.array([0, 0, 0, 0]),
+            "batch_input_shape": target_shape
+        }
+
         return item
-        # return self.cached_data[idx]
 
 def change_detection_collate_fn(batch):
     """
-    Combines a list of single-item dictionaries into a single batched dictionary.
+    Safely combines a list of single-item dictionaries into a single batched dictionary.
     """
     batched_data = {}
-    
     keys = batch[0].keys()
     
     for key in keys:
-        # Extract the values for this specific key across all items in the batch
         values = [item[key] for item in batch]
         
-        # 1. Handle Tensors (Images, Masks, Depths, Intrinsics)
+        # 1. Handle Tensors (Images, RT Matrices, Bboxes)
         if isinstance(values[0], torch.Tensor):
             try:
-                # Try to stack them into a single batched tensor.
-                # E.g., a list of 4 tensors of shape (3, 224, 224) becomes (4, 3, 224, 224)
                 batched_data[key] = torch.stack(values)
             except RuntimeError:
-                # CRITICAL: If you used apply_resize=False and images are different sizes,
-                # torch.stack will fail. In that case, we fall back to a standard Python list.
+                # Fallback to list if sizes mismatch (e.g., varying number of bboxes)
                 batched_data[key] = values
 
-        # List of tensors (e.g. features1/features2 — one tensor per layer)
-        elif isinstance(values[0], list) and isinstance(values[0][0], torch.Tensor):
-            # values is [B x [N_layers x tensor(C,H,W)]]
-            # transpose to [N_layers x [B x tensor(C,H,W)]] then stack each layer
-            n_layers = len(values[0])
-            batched_data[key] = [
-                torch.stack([values[b][i] for b in range(len(values))], dim=0)
-                for i in range(n_layers)
-            ]
+        # 2. Handle List of Tensors (e.g., variable sized feature maps if added later)
+        elif isinstance(values[0], list) and len(values[0]) > 0 and isinstance(values[0][0], torch.Tensor):
+            try:
+                n_layers = len(values[0])
+                batched_data[key] = [
+                    torch.stack([values[b][i] for b in range(len(values))], dim=0)
+                    for i in range(n_layers)
+                ]
+            except RuntimeError:
+                batched_data[key] = values
 
-        # 2. Handle Strings (Text Prompts, File Paths) or None values
-        elif isinstance(values[0], str) or values[0] is None:
-            # PyTorch can't tensor-ify strings or Nones, so we keep them as a list
+        # 3. Handle Strings (Paths), Empty Lists, or None types
+        elif isinstance(values[0], (str, list)) or values[0] is None:
             batched_data[key] = values
             
-        # 3. Handle Metadata Dictionaries
+        # 4. Handle Metadata Dictionaries
         elif isinstance(values[0], dict):
-            # Keep the query_metadata as a list of dictionaries
             batched_data[key] = values
             
-        # 4. Handle Standard Numbers (Ints, Floats)
+        # 5. Handle Standard Numbers (Ints, Floats)
         else:
             try:
-                # Group standard numbers into a 1D tensor
                 batched_data[key] = torch.tensor(values)
             except Exception:
                 batched_data[key] = values
                 
-    return batched_data     
+    return batched_data  
 
-def get_dataset_file_paths(folder_path, split):
-
-        image_pairs = []
-        text_prompts = []
-        label_paths_before = []
-        label_paths_after = []
-
-        split_folder = os.path.join(folder_path, split)
-        images_folder = os.path.join(split_folder, "images")
-        masks_folder = os.path.join(split_folder, "labels")
-        meta_folder = os.path.join(split_folder, "meta")
-        for image_name in os.listdir(images_folder):
-            if 'inpainted' in image_name:
-                continue  
-            image_a_path = os.path.join(images_folder, image_name)
-            image_b_path = os.path.join(images_folder, image_name.replace("before", "inpainted")) 
-
-            label_path_before = os.path.join(masks_folder, image_name.replace(".png", ".txt"))
-            label_path_after = os.path.join(masks_folder, image_name.replace("before.png", "after.txt"))
-
-            meta_path = os.path.join(meta_folder, image_name.replace("before.png", "meta.json"))
-
-            if os.path.exists(image_a_path) and os.path.exists(image_b_path) and os.path.exists(label_path_after) and os.path.exists(label_path_before) and os.path.exists(meta_path):
-                image_pairs.append((image_a_path, image_b_path))
-                label_paths_before.append(label_path_before)
-                label_paths_after.append(label_path_after)
-
-                with open(meta_path, 'r') as f:
-                    meta_data = json.load(f)
-                    text_prompts.append(meta_data.get("class_name", ""))
-                    text_prompts.append(meta_data.get("class_name", ""))
-            else:
-                print(f"Warning: Missing files for {image_name}. Skipping this sample.")
-
-        print(f"[DEBUG Paths] Successfully found {len(image_pairs)} valid image pairs with number of label_path_before: {len(label_paths_before)}, label_path_after: {len(label_paths_after)}.")
-        return image_pairs, text_prompts, label_paths_before, label_paths_after
 
 def parse_voc_bboxes(txt_path, w_scale=1.0, h_scale=1.0):
     boxes = []
@@ -165,39 +321,10 @@ def parse_voc_bboxes(txt_path, w_scale=1.0, h_scale=1.0):
         print(f"[DEBUG BBox] No valid boxes found in {txt_path}.")
         return torch.zeros((0, 4), dtype=torch.float32), torch.zeros((0,), dtype=torch.long)
     
-    print(f"[DEBUG BBox] Parsed {len(boxes)} boxes from {os.path.basename(txt_path)}.")
+    # print(f"[DEBUG BBox] Parsed {len(boxes)} boxes from {os.path.basename(txt_path)}.")
     return torch.tensor(boxes, dtype=torch.float32), torch.tensor(labels, dtype=torch.long)
 
-def save_depth_results(depth1, depth2, output_dir, i, depth_model="dap"):
-    plt.figure(figsize=(10, 5))
-    plt.subplot(1, 2, 1)
-    plt.imshow(depth1, cmap='magma_r')
-    plt.colorbar(label='Depth')
-    plt.title('Depth Map Image 1')
-    plt.axis('off')
 
-    plt.subplot(1, 2, 2)
-    plt.imshow(depth2, cmap='magma_r')
-    plt.colorbar(label='Depth')
-    plt.title('Depth Map Image 2')
-    plt.axis('off')
-
-    plt.tight_layout()
-    os.makedirs(os.path.join(output_dir, 'depth'), exist_ok=True)
-    plt.savefig(os.path.join(output_dir, 'depth', f'depth_maps_{i}_{depth_model}.png'), bbox_inches='tight')
-    plt.close()
-
-def save_overlay_mask(img, instance_img, output_dir, i):
-    plt.figure(figsize=(10, 10))
-    plt.imshow(img)  # image originale
-    plt.imshow(instance_img, alpha=0.5, cmap='jet')  # masque superposé
-    plt.axis('off')
-
-    os.makedirs(os.path.join(output_dir, 'mask'), exist_ok=True)
-    out_path = os.path.join(output_dir, 'mask', f"mask_overlay{i}.png")
-    plt.savefig(out_path, bbox_inches='tight', pad_inches=0)
-    plt.close()
-    print(f"[INFO] Mask overlay saved to {out_path}")
 
 def preprocess_dataset(configs, correspondence_extractor, depth_predictor, feature_backbone, split="train", save_mask_depth_correspondences=False):
     print(f"\n{'='*50}\nStarting preprocessing for {split} split...\n{'='*50}")
