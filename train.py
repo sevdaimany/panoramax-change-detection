@@ -1,6 +1,5 @@
 import os
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-import torch_compat_patch # remove it if not using romav2
 # import torch.multiprocessing as mp
 # mp.set_sharing_strategy('file_system')
 import yaml
@@ -22,8 +21,12 @@ from cyws360.model import build_model, FeatureBackbone
 import torchvision.utils as vutils
 import os
 import torch
+torch.set_float32_matmul_precision('medium')
 from DAP.test.infer import load_model as DAP_load_model
 from lightning.pytorch.strategies import DDPStrategy
+from datetime import datetime
+import json
+
 
 def print_config(configs):
     print("Current Configurations:")
@@ -31,13 +34,25 @@ def print_config(configs):
         print(f"  {key}: {value}")
 
 def build_loaders(configs):
+    data_path = configs.data_path
+    pipeline_poses_dir = configs.pipeline_poses_dir
+    city_splits_file = configs.city_splits_file
+    # read city splits from city_splits.json
+    with open(city_splits_file, "r") as f:
+        city_splits = json.load(f)
+    
+
     train_dataset = ChangeDetectionDataset(
-        precomputed_dir=f"{configs.output_dir}/precomputed/train",
-        split="train",
+        data_path=data_path,
+        pipeline_poses_dir=pipeline_poses_dir,
+        split_cities=city_splits.get('train'),
+        input_size=tuple(configs.input_size),
     )
     val_dataset = ChangeDetectionDataset(
-        precomputed_dir=f"{configs.output_dir}/precomputed/val",
-        split="val",
+        data_path=data_path,
+        pipeline_poses_dir=pipeline_poses_dir,
+        split_cities=city_splits.get('val'),
+        input_size=tuple(configs.input_size),
     )
     train_loader = DataLoader(
         train_dataset,
@@ -62,7 +77,7 @@ def build_loaders(configs):
 def train():
     config_file = "config.yml"
     configs = get_easy_dict_from_yaml_file(config_file)
-    print_config(configs)     
+    print_config(configs)
 
     pl.seed_everything(configs.seed)
 
@@ -101,17 +116,19 @@ def train():
         max_epochs=configs.epochs,
         accelerator='gpu',
         devices=configs.devices,
+        precision="bf16-mixed",
         callbacks=callbacks,
         log_every_n_steps=5,
         gradient_clip_val=1.0, # Helps catch NaNs early
-        num_sanity_val_steps=0,
-        profiler="simple",
-        # benchmark=True,
-        # strategy=DDPStrategy(find_unused_parameters=True), # Tell DDP to actively search for and ignore unused parameters
-        # accumulate_grad_batches=4,
+        num_sanity_val_steps=1,
+        # val_check_interval=0.5,
+        # limit_val_batches=5,
+        # limit_train_batches=10
+        benchmark=True,
+        strategy=DDPStrategy(find_unused_parameters=True),
     )
 
-    print("Starting training...")
+    print("Starting training at:", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     trainer.fit(model, train_loader, val_loader)
 
 
@@ -119,10 +136,17 @@ def test(checkpoint_path):
     config_file = "config.yml"
     configs = get_easy_dict_from_yaml_file(config_file)
     pl.seed_everything(configs.seed)
+    data_path = configs.data_path
+    pipeline_poses_dir = configs.pipeline_poses_dir
+    city_splits_file = configs.city_splits_file
+    # read city splits from city_splits.json
+    with open(city_splits_file, "r") as f:
+        city_splits = json.load(f)
 
     test_dataset = ChangeDetectionDataset(
-        precomputed_dir=f"{configs.output_dir}/precomputed/test",
-        split="test",
+        data_path=data_path,
+        pipeline_poses_dir=pipeline_poses_dir,
+        split_cities=city_splits.get('test'),
     )
     test_loader = DataLoader(
         test_dataset,
@@ -212,22 +236,6 @@ def test_dfrm(pt_file_path, save_name=None):
             batch[k] = torch.tensor([v], dtype=torch.float32).to(device)
         else:
             batch[k] = [v] # Keep strings, None types, and lists inside a list
-
-    # if item["K_inv_1"] is not None and item["K_inv_2"] is not None and item["Rt_1_to_2"] is not None and item["Rt_2_to_1"] is not None:
-    #     print("[INFO] Found precomputed K_inv and Rt in the .pt file. Using them directly.")
-    #     K_inv_1 = item["K_inv_1"]
-    #     K_inv_2 = item["K_inv_2"]
-    #     Rt_1_to_2 = item["Rt_1_to_2"]
-    #     Rt_2_to_1 = item["Rt_2_to_1"]
-    # else:
-    #     # Extract Transformation Matrix (Rt) using RoMa points + Depth
-    #     print("[INFO] Estimating Transformation Matrix (Rt)...")
-    #     K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_Rt_using_points_panorama(
-    #         batch["points1"],
-    #         batch["points2"],
-    #         batch["depth1"],
-    #         batch["depth2"],
-    #     )
 
     print("[INFO] Estimating Transformation Matrix (Rt)...")
     K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_Rt_using_points_panorama(
