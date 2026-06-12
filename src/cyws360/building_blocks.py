@@ -113,15 +113,18 @@ class FeatureFusionBlock(nn.Module):
         )
 
     def forward(self, x, y):
-        bicubic_resize = K.augmentation.Resize(y.shape[-2:], resample=2, keepdim=True)
-        x = bicubic_resize(x)
+        x = F.interpolate(x, size=y.shape[-2:], mode='bicubic', align_corners=False)
+        # bicubic_resize = K.augmentation.Resize(y.shape[-2:], resample=2, keepdim=True)
+        # x = bicubic_resize(x)
+
         xy = torch.cat([x, y], dim=1)
         xy = self._conv_bn_layer1(xy)
         xy = F.gelu(xy)
         xy = self._conv_bn_layer2(xy)
         xy = F.gelu(xy)
-        bicubic_resize = K.augmentation.Resize(self.out_res, resample=2, keepdim=True)
-        return bicubic_resize(xy)
+        return F.interpolate(xy, size=self.out_res, mode='bicubic', align_corners=False)
+        # bicubic_resize = K.augmentation.Resize(self.out_res, resample=2, keepdim=True)
+        # return bicubic_resize(xy)
 
 
 class ResidualConvBock(nn.Module):
