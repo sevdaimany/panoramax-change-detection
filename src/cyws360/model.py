@@ -16,15 +16,29 @@ from einops import rearrange
 
 from cyws360.building_blocks import DownSamplingBlock, FeatureFusionBlock, Sequence2SpatialBlock
 from cyws360.registeration_module import FeatureRegisterationModule
-
+try:
+    from mmdet.models.utils.gaussian_target import (
+        get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+    )
+except ImportError:
+    try:
+        from mmdet.models.dense_heads.utils import (
+            get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+        )
+    except ImportError:
+        # Fallback - essayer de les importer depuis le module principal
+        from mmdet.models.utils import gaussian_radius, gen_gaussian_target
+        from mmdet.models.dense_heads.centernet_head import (
+            get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+        )
 
 class Model(nn.Module):
     def __init__(self, args, intraclasse,load_weights_from=None):
         super().__init__()
         self.args = args
         self.use_dinov3 = args.use_dinov3
-        # model = build_model(args)
-        # self.feature_backbone = FeatureBackbone(args, model)
+        model = build_model(args)
+        self.feature_backbone = FeatureBackbone(args, model)
         self.registeration_module = FeatureRegisterationModule(args,intraclasse)
         self.bicubic_resize = K.augmentation.Resize((64, 64), resample=2, keepdim=True)
         self.unet_encoder = nn.ModuleList([DownSamplingBlock(i, j) for i, j in args.decoder.downsampling_blocks])
@@ -72,10 +86,12 @@ class Model(nn.Module):
         self.load_state_dict(checkpoint_state_dict, strict=False)
 
     def forward(self, batch):
-        # image1_dino_features = self.feature_backbone(batch["image1"])
-        # image2_dino_features = self.feature_backbone(batch["image2"])
-        image1_dino_features = batch["features1"]
-        image2_dino_features = batch["features2"]
+        b = batch["image1"].shape[0]
+        combined_features = self.feature_backbone(torch.cat([batch["image1"], batch["image2"]], dim=0))
+        image1_dino_features = [f[:b] for f in combined_features]
+        image2_dino_features = [f[b:] for f in combined_features]
+        # image1_dino_features = batch["features1"]
+        # image2_dino_features = batch["features2"]
 
         # image1_last_layer = self.bicubic_resize(image1_dino_features[-1])
         # image2_last_layer = self.bicubic_resize(image2_dino_features[-1])
@@ -181,21 +197,21 @@ class Model(nn.Module):
         """
         try:
             # Importer les fonctions utilitaires - essayer plusieurs sources
-            try:
-                from mmdet.models.utils.gaussian_target import (
-                    get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
-                )
-            except ImportError:
-                try:
-                    from mmdet.models.dense_heads.utils import (
-                        get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
-                    )
-                except ImportError:
-                    # Fallback - essayer de les importer depuis le module principal
-                    from mmdet.models.utils import gaussian_radius, gen_gaussian_target
-                    from mmdet.models.dense_heads.centernet_head import (
-                        get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
-                    )
+            # try:
+            #     from mmdet.models.utils.gaussian_target import (
+            #         get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+            #     )
+            # except ImportError:
+            #     try:
+            #         from mmdet.models.dense_heads.utils import (
+            #             get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+            #         )
+            #     except ImportError:
+            #         # Fallback - essayer de les importer depuis le module principal
+            #         from mmdet.models.utils import gaussian_radius, gen_gaussian_target
+            #         from mmdet.models.dense_heads.centernet_head import (
+            #             get_local_maximum, get_topk_from_heatmap, transpose_and_gather_feat
+            #         )
             
             # Configuration de test
             k = self.centernet_head.test_cfg.get('topk', 100)
@@ -412,9 +428,10 @@ class FeatureBackbone(nn.Module):
         # adapting with Panoramic resolution
         self.model._input_hw = x.shape[-2:] 
 
-        self.model.forward_features(x)  # desired features will get stored in self._features
+        self.model.eval()
 
         with torch.no_grad():
+            self.model.forward_features(x)  # desired features will get stored in self._features
             grid = self.model.patch_embed.proj(x[0:1])
             h_feat, w_feat = grid.shape[2], grid.shape[3]
         
