@@ -31,8 +31,9 @@ class PLModel(LightningModule):
         image1_outputs, image2_outputs = self(batch)
         # Compute loss here based on your model's outputs and the ground truth
         loss = self.model.compute_loss(batch, image1_outputs, image2_outputs)
-        
-        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True, logger=True)
+
+        batch_size = batch["image1"].shape[0]
+        self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True, logger=True, batch_size=batch_size)
         return {"loss": loss}
     
     def validation_step(self, batch, batch_idx):
@@ -40,7 +41,8 @@ class PLModel(LightningModule):
         val_loss = self.model.compute_loss(batch, image1_outputs, image2_outputs)
         
         # Log the loss
-        self.log("val_loss", val_loss, on_step=False, on_epoch=True, prog_bar=True, logger=True)
+        batch_size = batch["image1"].shape[0]
+        self.log("val_loss", val_loss, on_step=False, on_epoch=True, prog_bar=True, logger=True, batch_size=batch_size, sync_dist=True)
         
         # Convert logits to bounding boxes
         det_samples1, det_samples2 = self.model.get_bboxes_from_logits(
@@ -58,21 +60,21 @@ class PLModel(LightningModule):
 
 
     def on_validation_epoch_end(self):
-        gc.collect()
-        torch.cuda.empty_cache()
+        # gc.collect()
+        # torch.cuda.empty_cache()
 
         # Compute the final metric dictionary for the whole epoch
         mAP_dict = self.val_map.compute()
         
         self.log_dict({
-            "val_mAP":    mAP_dict["map"],
-            "val_mAP_50": mAP_dict["map_50"],
-            "val_mAP_75": mAP_dict["map_75"],
-        }, prog_bar=True, logger=True)
+            "val_mAP":    mAP_dict["map"].to(self.device),
+            "val_mAP_50": mAP_dict["map_50"].to(self.device),
+            "val_mAP_75": mAP_dict["map_75"].to(self.device),
+        }, prog_bar=True, logger=True, sync_dist=True)
         
         # Reset the metric so it's clean for the next epoch
         self.val_map.reset()
-        torch.cuda.empty_cache()
+        # torch.cuda.empty_cache()
 
     def test_step(self, batch, batch_idx):
         image1_outputs, image2_outputs = self(batch)
@@ -101,7 +103,8 @@ class PLModel(LightningModule):
 
     def on_train_epoch_end(self):
         # Force PyTorch to clean up fragmented VRAM at the end of every training loop
-        torch.cuda.empty_cache()
+        # torch.cuda.empty_cache()
+        pass
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), lr=self.args.lr, weight_decay=self.args.weight_decay) 
@@ -121,12 +124,12 @@ class PLModel(LightningModule):
         for det in outputs:
             extracted = extract_single_bbox_result(det)
             if len(extracted) == 0 or extracted.ndim != 2:
-                results.append({"boxes": torch.zeros((0, 4)), "scores": torch.zeros((0,)), "labels": torch.zeros((0,), dtype=torch.long)})
+                results.append({"boxes": torch.zeros((0, 4), device=self.device), "scores": torch.zeros((0,), device=self.device), "labels": torch.zeros((0,), dtype=torch.long, device=self.device)})
                 continue
-            
+
             filtered = remove_bboxes_with_area_less_than(extracted, min_area)
             if len(filtered) == 0:
-                results.append({"boxes": torch.zeros((0, 4)), "scores": torch.zeros((0,)), "labels": torch.zeros((0,), dtype=torch.long)})
+                results.append({"boxes": torch.zeros((0, 4), device=self.device), "scores": torch.zeros((0,), device=self.device), "labels": torch.zeros((0,), dtype=torch.long, device=self.device)})
                 continue
                 
             boxes, scores = suppress_overlapping_bboxes(filtered[:, :4], filtered[:, 4])
@@ -135,13 +138,10 @@ class PLModel(LightningModule):
             # boxes  = torch.from_numpy(boxes[keep][:max_dets]).float().to(self.device)
             # scores = torch.from_numpy(scores[keep][:max_dets]).float().to(self.device)
             
-            boxes  = torch.from_numpy(boxes[keep][:max_dets]).detach().float()
-            scores = torch.from_numpy(scores[keep][:max_dets]).detach().float()
+            boxes  = torch.from_numpy(boxes[keep][:max_dets]).float().to(self.device)
+            scores = torch.from_numpy(scores[keep][:max_dets]).float().to(self.device)
 
-
-            # FORCE ALL PREDICTIONS TO CLASS 0
-            # labels = torch.zeros(len(scores), dtype=torch.long, device=self.device)
-            labels = torch.zeros(len(scores), dtype=torch.long)
+            labels = torch.zeros(len(scores), dtype=torch.long, device=self.device)
 
             
             results.append({"boxes": boxes, "scores": scores, "labels": labels})
@@ -160,24 +160,14 @@ class PLModel(LightningModule):
         
         # 1. Process all "Before" targets
         for i in range(batch_size):
-            # boxes = batch["target_bbox_1"][i].to(self.device)
-            boxes = batch["target_bbox_1"][i].cpu() # Keep targets on CPU to avoid GPU memory issues
-
-            
-            # FIX: Force all labels to 0 for binary Change Detection!
-            # labels = torch.zeros_like(batch["target_bbox_labels1"][i]).to(self.device)
-            labels = torch.zeros_like(batch["target_bbox_labels1"][i]).cpu() # Keep targets on CPU to avoid GPU memory issues
-
+            boxes  = batch["target_bbox_1"][i].to(self.device)
+            labels = torch.zeros_like(batch["target_bbox_labels1"][i]).to(self.device)
             targets.append({"boxes": boxes, "labels": labels})
-            
+
         # 2. Process all "After" targets
         for i in range(batch_size):
-            # boxes = batch["target_bbox_2"][i].to(self.device)
-            boxes = batch["target_bbox_2"][i].cpu() # Keep targets on CPU to avoid GPU memory issues
-            
-            # FIX: Force to 0
-            # labels = torch.zeros_like(batch["target_bbox_labels2"][i]).to(self.device)
-            labels = torch.zeros_like(batch["target_bbox_labels2"][i]).cpu() # Keep targets on CPU to avoid GPU memory issues
+            boxes  = batch["target_bbox_2"][i].to(self.device)
+            labels = torch.zeros_like(batch["target_bbox_labels2"][i]).to(self.device)
 
             targets.append({"boxes": boxes, "labels": labels})
             
