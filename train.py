@@ -1,7 +1,5 @@
 import os
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-# import torch.multiprocessing as mp
-# mp.set_sharing_strategy('file_system')
 import yaml
 from easydict import EasyDict
 import lightning.pytorch as pl
@@ -26,7 +24,8 @@ from DAP.test.infer import load_model as DAP_load_model
 from lightning.pytorch.strategies import DDPStrategy
 from datetime import datetime
 import json
-
+from lightning.pytorch.loggers import MLFlowLogger
+import mlflow
 
 def print_config(configs):
     print("Current Configurations:")
@@ -37,6 +36,7 @@ def build_loaders(configs):
     data_path = configs.data_path
     pipeline_poses_dir = configs.pipeline_poses_dir
     city_splits_file = configs.city_splits_file
+    
     # read city splits from city_splits.json
     with open(city_splits_file, "r") as f:
         city_splits = json.load(f)
@@ -59,7 +59,7 @@ def build_loaders(configs):
         batch_size=configs.batch_size,
         shuffle=True,
         num_workers=configs.num_dataloader_workers,
-        pin_memory=True,
+        pin_memory=False,
         collate_fn=change_detection_collate_fn,
         persistent_workers=True,
     )
@@ -68,13 +68,14 @@ def build_loaders(configs):
         batch_size=configs.batch_size,
         shuffle=False,
         num_workers=configs.num_dataloader_workers,
-        pin_memory=True,
+        pin_memory=False,
         collate_fn=change_detection_collate_fn,
         persistent_workers=True,
     )
     return train_loader, val_loader
 
 def train():
+    
     config_file = "config.yml"
     configs = get_easy_dict_from_yaml_file(config_file)
     print_config(configs)
@@ -87,6 +88,13 @@ def train():
         configs, 
         intraclasse=configs.intraclasse, 
         load_weights_from=configs.load_weights_from)
+    
+    # Initialize the MLflow Logger
+    mlf_logger = MLFlowLogger(
+        experiment_name="Change_Detection_Experiment",
+        tracking_uri="sqlite:////mnt/common/hdd/home/SImany/panoramax-innovation/mlflow.db",
+        log_model="all",
+    )
 
     callbacks = [
         ModelCheckpoint(
@@ -116,18 +124,21 @@ def train():
         max_epochs=configs.epochs,
         accelerator='gpu',
         devices=configs.devices,
+        num_nodes=configs.num_nodes,
         precision="bf16-mixed",
         callbacks=callbacks,
+        logger=mlf_logger,
         log_every_n_steps=5,
         gradient_clip_val=1.0, # Helps catch NaNs early
         num_sanity_val_steps=1,
         # val_check_interval=0.5,
-        # limit_val_batches=5,
-        # limit_train_batches=10
+        limit_train_batches=configs.limit_train_batches,
+        limit_val_batches=configs.limit_val_batches,
         benchmark=True,
         strategy=DDPStrategy(find_unused_parameters=True),
     )
 
+    mlf_logger.log_hyperparams(configs)
     print("Starting training at:", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     trainer.fit(model, train_loader, val_loader)
 

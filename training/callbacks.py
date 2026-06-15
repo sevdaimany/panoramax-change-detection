@@ -5,6 +5,8 @@ from torchvision.utils import draw_bounding_boxes
 from lightning.pytorch.callbacks import Callback
 from datetime import datetime
 import traceback
+from lightning.pytorch.loggers import MLFlowLogger
+
 class ImagePredictionLogger(Callback):
     def __init__(self, output_dir, score_threshold=0.3):
         super().__init__()
@@ -47,7 +49,7 @@ class ImagePredictionLogger(Callback):
                 
         return img_uint8.float() / 255.0
 
-    def _save_grid(self, batch, outputs, batch_idx, phase, epoch):
+    def _save_grid(self, trainer, batch, outputs, batch_idx, phase, epoch):
         if not outputs or "preds1" not in outputs:
             return
             
@@ -75,13 +77,20 @@ class ImagePredictionLogger(Callback):
         
         vutils.save_image(grid, fname)
 
+        if trainer.logger and isinstance(trainer.logger, MLFlowLogger):
+            trainer.logger.experiment.log_artifact(
+                run_id=trainer.logger.run_id, 
+                local_path=fname, 
+                artifact_path=f"visualizations/{phase}" # Groups images neatly in the UI
+            )
+
     def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         if batch_idx < 5:  # Save first 5 batches of validation
-            self._save_grid(batch, outputs, batch_idx, "val", pl_module.current_epoch)
+            self._save_grid(trainer, batch, outputs, batch_idx, "val", pl_module.current_epoch)
 
     def on_test_batch_end(self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0):
         if batch_idx < 10:  # Save first 10 batches of test
-            self._save_grid(batch, outputs, batch_idx, "test", pl_module.current_epoch)
+            self._save_grid(trainer, batch, outputs, batch_idx, "test", pl_module.current_epoch)
 
             
 
