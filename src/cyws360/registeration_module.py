@@ -47,24 +47,8 @@ class FeatureRegisterationModule(nn.Module):
         image1_warped = self.feature_warper.warp(image1, depth1, K_inv_1, K_inv_2, Rt_1_to_2)
         image2_warped = self.feature_warper.warp(image2, depth2, K_inv_2, K_inv_1, Rt_2_to_1)
 
-        # # 2. Warp the DEPTH MAPS so we can compare the 3D geometry
-        # depth1_warped = self.feature_warper.warp(depth1.unsqueeze(1), depth1, K_inv_1, K_inv_2, Rt_1_to_2)
-        # depth2_warped = self.feature_warper.warp(depth2.unsqueeze(1), depth2, K_inv_2, K_inv_1, Rt_2_to_1)
-
-        # # 3. Calculate RELATIVE Occlusion Masks
-        # rel_diff_1 = torch.abs(depth1_warped - depth2.unsqueeze(1)) / (depth2.unsqueeze(1) + 1e-5)
-        # rel_diff_2 = torch.abs(depth2_warped - depth1.unsqueeze(1)) / (depth1.unsqueeze(1) + 1e-5)
         
-        # occ_mask_1 = (rel_diff_1 > 0.20).float()
-        # occ_mask_2 = (rel_diff_2 > 0.20).float()
-
-        # # 4. Clean the warped images by zeroing out the smeared pixels
-        # image1_warped = image1_warped * (1.0 - occ_mask_1)
-        # image2_warped = image2_warped * (1.0 - occ_mask_2)
-        
-        # print(f"  [Debug] Saving warped images to {save_dir}...")
         for i in range(image1.shape[0]):
-            # print(f"  [Debug] warped images name: {batch['image1_path'][i] if 'image1_path' in batch else 'image1_unknown.png'}")
             
             if "image1_path" in batch and "seq_id" in batch:
                 seq_id = str(batch['seq_id'][i])
@@ -73,13 +57,6 @@ class FeatureRegisterationModule(nn.Module):
             else:
                 idx = str(i) 
                 
-            # overlay_1 = 0.5 * image2[i] + 0.5 * image1_warped[i]
-            # overlay_2 = 0.5 * image1[i] + 0.5 * image2_warped[i]
-
-            # vutils.save_image(overlay_1, os.path.join(save_dir, f"{idx}_overlay_1to2.png"), normalize=True)
-            # vutils.save_image(overlay_2, os.path.join(save_dir, f"{idx}_overlay_2to1.png"), normalize=True)
-            
-
             side_by_side_1 = vutils.make_grid([denorm(image2[i]), denorm(image1[i]), denorm(image1_warped[i])], nrow=3, padding=5, pad_value=0.8)  
             side_by_side_2 = vutils.make_grid([denorm(image1[i]), denorm(image2[i]), denorm(image2_warped[i])], nrow=3, padding=5, pad_value=0.8)
 
@@ -163,17 +140,6 @@ class FeatureRegisterationModule(nn.Module):
         depth1 = nearest_resize(batch["depth1"])
         depth2 = nearest_resize(batch["depth2"])
 
-        # # print("inside register_3d_features - Type of depth1:", type(depth1), "Shape of depth1:", depth1.shape)
-        # image1_warped_onto_image2_plusmask = self.feature_warper.warp_with_mask(features1, depth1,batch['mask1'], K_inv_1, K_inv_2, Rt_1_to_2)
-        # image2_warped_onto_image1_plusmask = self.feature_warper.warp_with_mask(features2, depth2,batch['mask2'], K_inv_2, K_inv_1, Rt_2_to_1)
-        # image1_warped_onto_image2 = image1_warped_onto_image2_plusmask[:, :-2, :, :]  # features originales
-        # image2_warped_onto_image1 = image2_warped_onto_image1_plusmask[:, :-2, :, :] 
-        
-        # mask1_warped_onto_mask2 = image1_warped_onto_image2_plusmask[:, -2:-1, :, :]  # masque de classes
-        # mask2_warped_onto_mask1 = image2_warped_onto_image1_plusmask[:, -2:-1, :, :]
-        
-        # depth1_warped_onto_depth2 = image1_warped_onto_image2_plusmask[:, -1:, :, :]   # depth warpée
-        # depth2_warped_onto_depth1 = image2_warped_onto_image1_plusmask[:, -1:, :, :]
         
         image1_warped_onto_image2 = self.feature_warper.warp(features1, depth1, K_inv_1, K_inv_2, Rt_1_to_2)
         image2_warped_onto_image1 = self.feature_warper.warp(features2, depth2, K_inv_2, K_inv_1, Rt_2_to_1)
@@ -268,108 +234,27 @@ class FeatureRegisterationModule(nn.Module):
             return [], [], None, None
 
         b, c, h, w = image1.shape
-        # print("inside register_features - Shape of image1:", b, c, h, w)
 
         if strategy == "3d":
             visibility = torch.ones((b, 1, h, w), requires_grad=False).type_as(image1)
-            # image1_warped_onto_image2, image2_warped_onto_image1, mask1_warped_onto_mask2, mask2_warped_onto_mask1, d1_to2, d2_to1, trasform_points_1_to_2, transform_points_2_to_1 = self.register_3d_features(
-            #     batch, torch.cat([image1, visibility], dim=1), torch.cat([image2, visibility], dim=1)
-            # )
-            
+      
             image1_warped_onto_image2, image2_warped_onto_image1, trasform_points_1_to_2, transform_points_2_to_1 = self.register_3d_features(
                 batch, torch.cat([image1, visibility], dim=1), torch.cat([image2, visibility], dim=1)
             )
 
-            # print("inside register_features - Shape of image2_warped_onto_image1:", image2_warped_onto_image1.shape)
-            
             # Extract visibility channels
             visibility1 = image1_warped_onto_image2[:, -1:, :, :]
             visibility2 = image2_warped_onto_image1[:, -1:, :, :]
-            visibility_orig1 = visibility1
-            visibility_orig2 = visibility2
             image1_warped_onto_image2_m = image1_warped_onto_image2[:, :-1, :, :]
             image2_warped_onto_image1_m = image2_warped_onto_image1[:, :-1, :, :]
-            
-            # Setup resize operation
-            # nearest_resize = K.augmentation.Resize(image1.shape[-2:], resample=0, align_corners=None, keepdim=True)
-            
-            # # Process masks
-            # mask1 = batch["mask1"].float()  # [b, h, w]
-            # mask2 = batch["mask2"].float()  # [b, h, w]
-            # mask1_channel = mask1.unsqueeze(1)  # [b, 1, h, w]
-            # mask2_channel = mask2.unsqueeze(1)
-            # mask2_c = nearest_resize(mask2_channel)
-            # mask1_c = nearest_resize(mask1_channel)
-            # inv_mask2 = (1 - mask2_c).float()
-            # inv_mask1 = (1 - mask1_c).float()
-            
-            # # Process depth maps
-            # depth1_orig = nearest_resize(batch["depth1"])  # This gives [b, h, w]
-            # depth2_orig = nearest_resize(batch["depth2"])  # This gives [b, h, w]
-            
-            # # Convert depth to [b, 1, h, w] to match d1_to2 and d2_to1 dimensions
-            # depth1_orig_4d = depth1_orig.unsqueeze(1)  # [b, 1, h, w]
-            # depth2_orig_4d = depth2_orig.unsqueeze(1)  # [b, 1, h, w]
-            
-            # # Apply masking (both depth and mask are now [b, 1, h, w])
-            # depth1_orig_masked = depth1_orig_4d 
-            # depth2_orig_masked = depth2_orig_4d 
-            # # Compute occlusion masks (all tensors are now [b, 1, h, w])
-
-            
-            # depth_threshold = 0.1
-            # occlusion_mask_1 = ((d1_to2 - depth2_orig_masked) > depth_threshold)
-            # occlusion_mask_2 = ((d2_to1 - depth1_orig_masked) > depth_threshold) 
-            # occlusion_mask_1_filtered = occlusion_mask_1 & (inv_mask2 > 0.5) 
-            # occlusion_mask_2_filtered = occlusion_mask_2 & (inv_mask1 > 0.5) 
-            # # Apply occlusion masks to visibility
-            # final_visibility1 = visibility1 * (~occlusion_mask_1_filtered).float()
-            # final_visibility2 = visibility2 * (~occlusion_mask_2_filtered).float()
-
-
-            # ADDED SEVDA
-            final_visibility1 = visibility1 
-            final_visibility2 = visibility2 
-
-
 
             # Compute differences
-            image1_diff = final_visibility2 * (image1 - image2_warped_onto_image1_m)
-            image2_diff = final_visibility1 * (image2 - image1_warped_onto_image2_m)
-            if self.intraclasse:
-                mask1 = batch["mask1"].float()  # [b, h, w]
-                mask2 = batch["mask2"].float()  # [b, h, w]
-                mask1_channel = mask1.unsqueeze(1)  # [b, 1, h, w]
-                mask2_channel = mask2.unsqueeze(1)
-                mask1_warped = mask1_warped_onto_mask2 # [b, 1, h, w]
-                mask2_warped = mask2_warped_onto_mask1
-                mask2_c = F.interpolate(mask2_channel, size=(visibility2.shape[2], visibility2.shape[3]), mode='nearest')
-                mask1_c = F.interpolate(mask1_channel, size=(visibility2.shape[2], visibility2.shape[3]), mode='nearest')
-                im1_mask = visibility2*(mask1_c-mask2_warped)
-                im2_mask = visibility1*(mask2_c-mask1_warped)
-                image1 = image1_diff*im1_mask
-                image2 = image2_diff*im2_mask
-            else:
-                image1 = image1_diff
-                image2 = image2_diff
-            pair_idx = 0
-            """ if (h,w)!=(64,64):
-                print('hello')
-            else:
-                for batch_idx in range(b):
-                # Créer la visualisation comparative
-                    save_occlusion_masks(
-                    occlusion_mask_1, occlusion_mask_2,
-                    occlusion_mask_1_filtered, occlusion_mask_2_filtered,
-                    combined_mask_1, combined_mask_2,
-                    visibility_orig1,visibility_orig2,
-                    visibility1,visibility2,
-                    final_visibility1, final_visibility2,
-                    d1_to2, d2_to1,
-                    depth1_orig_masked, depth2_orig_masked, save_dir=f'OCCCLUSION3/feature_{h}x{w}',
-                    batch_idx=batch_idx, pair_idx=pair_idx
-                )
-                    pair_idx+=1 """
+            image1_diff = visibility2 * (image1 - image2_warped_onto_image1_m)
+            image2_diff = visibility1 * (image2 - image1_warped_onto_image2_m)
+
+            image1 = image1_diff
+            image2 = image2_diff
+
         elif strategy == "2d":
             visibility = torch.ones((b, 1, h, w), requires_grad=False).type_as(image1)
             image1_warped_onto_image2, image2_warped_onto_image1, trasform_points_1_to_2, transform_points_2_to_1 = self.register_2d_features(
@@ -392,74 +277,6 @@ class FeatureRegisterationModule(nn.Module):
         batch["transform_points_2_to_1"] = lambda points, index: transform_points_2_to_1(points, index)
 
         return image1, image2
-
-    # def forward(self, batch, image1, image2):
-
-    #     reg_3d = [s == "3d" for s in batch["registration_strategy"]]
-    #     reg_2d = [s == "2d" for s in batch["registration_strategy"]]
-    #     reg_id = [s == "identity" for s in batch["registration_strategy"]]
-    #     image1_3d, image2_3d, trasform_points_1_to_2_3d, transform_points_2_to_1_3d = self.register_features(slice_batch_given_bool_array(batch, reg_3d), image1[reg_3d], image2[reg_3d], "3d")
-    #     image1_2d, image2_2d, trasform_points_1_to_2_2d, transform_points_2_to_1_2d = self.register_features(slice_batch_given_bool_array(batch, reg_2d), image1[reg_2d], image2[reg_2d], "2d")
-    #     image1_id, image2_id, trasform_points_1_to_2_id, transform_points_2_to_1_id = self.register_features(slice_batch_given_bool_array(batch, reg_id), image1[reg_id], image2[reg_id], "identity")
-
-    #     image1 = torch.zeros_like(image1)
-    #     image2 = torch.zeros_like(image2)
-
-    #     def transform_points_1_to_2(points, index_in_batch):
-
-    #         if reg_3d[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_3d[i]:
-    #                     actual_index += 1
-    #             return trasform_points_1_to_2_3d(points, actual_index)
-    #         elif reg_2d[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_2d[i]:
-    #                     actual_index += 1
-    #             return trasform_points_1_to_2_2d(points, actual_index)
-    #         elif reg_id[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_id[i]:
-    #                     actual_index += 1
-    #             return trasform_points_1_to_2_id(points, actual_index)
-
-    #     def transform_points_2_to_1(points, index_in_batch):
-    #         if reg_3d[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_3d[i]:
-    #                     actual_index += 1
-    #             return transform_points_2_to_1_3d(points, actual_index)
-    #         elif reg_2d[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_2d[i]:
-    #                     actual_index += 1
-    #             return transform_points_2_to_1_2d(points, actual_index)
-    #         elif reg_id[index_in_batch]:
-    #             actual_index = 0
-    #             for i in range(index_in_batch):
-    #                 if reg_id[i]:
-    #                     actual_index += 1
-    #             return transform_points_2_to_1_id(points, actual_index)
-
-    #     if len(image1_3d) > 0:
-    #         image1[reg_3d] = image1_3d
-    #         image2[reg_3d] = image2_3d
-    #     if len(image1_2d) > 0:
-    #         image1[reg_2d] = image1_2d
-    #         image2[reg_2d] = image2_2d
-    #     if len(image1_id) > 0:
-    #         image1[reg_id] = image1_id
-    #         image2[reg_id] = image2_id
-
-    #     batch["transform_points_1_to_2"] = transform_points_1_to_2
-    #     batch["transform_points_2_to_1"] = transform_points_2_to_1
-
-    #     return image1, image2
 
 
 def estimate_Rt_using_camera_parameters(intrinsics1, intrinsics2, rotation1, rotation2, position1, position2):
@@ -674,7 +491,6 @@ class DifferentiableFeatureWarper(nn.Module):
         b, _, h, w = features.shape
         src_point_cloud = Pointclouds(
             # points=geometry.convert_to_pytorch3d_coordinate_system(points_in_3d),
-            # FIX: Pass the specific height and width to prevent the gray border squash
             # Cast to float32: pytorch3d rasterizer doesn't support BFloat16
             points=geometry.convert_to_pytorch3d_coordinate_system(points_in_3d, image_hw=(h, w)).float(),
             features=rearrange(features, "b c h w -> b (h w) c").float(),
