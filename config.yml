@@ -9,33 +9,28 @@ decoder:
   downsampling_blocks: [[768, 512], [512, 512], [512, 512], [512, 512]]
   encoder_channels: [0, 768, 512, 512, 512, 512]
   decoder_channels: [256, 256, 128, 128, 64]
+
 batch_size: 8 # 8 -> 2 to reduce memory usage
-num_dataloader_workers: 6
+num_dataloader_workers: 2
 lr: 0.0001
 weight_decay: 0.0005
-imagenet_normalisation: True
 seed: 42
 epochs: 50
 devices: 3
-font_path: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+num_nodes: 4
 
-dap_config_path: "src/vendor/DAP/config/infer.yaml"
-dap_load_weights_dir: "src/vendor/DAP/weights"
 
 # input_size: [640, 1536]
 input_size: [320, 768] # [height, width] - This is the size that images will be resized to during training. to keep original size.
-data_path: "/mnt/stores/store-DAI/pocs/simany/pipeline_3/pipeline_data/"
+data_path: "/mnt/stores/store-DAI/pocs/simany/pipeline3/pipeline_data/"
 pipeline_poses_dir: "/mnt/stores/store-DAI/pocs/simany/pipeline2/pipeline_data/"
 city_splits_file: "city_splits.json" # JSON file containing the city splits for training and testing
 
-use_mask: True
-apply_resize: False
 intraclasse: False
-use_magsac: True
+use_dinov3: True
+panorama_mode: True
+run_debug_saving_warped_images: False
 
 output_dir: "/mnt/common/hdd/home/SImany/panoramax-innovation/training_artifacts_splited_cities"
-run_debug_saving_warped_images: True
-panorama_mode: True
-depth_model: 'dap' # 'unidepth' or 'dap'
-matching_model: 'romav2' # 'superglue' or 'romav2' or 'roma'
-use_dinov3: True
+limit_train_batches: 1.0 # Set to a fraction (e.g., 0.1) to use only part of the training data for faster debugging
+limit_val_batches: 1.0 # Set to a fraction (e.g., 0.1) to use only part of the validation data for faster debugging
