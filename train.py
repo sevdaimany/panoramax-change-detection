@@ -1,5 +1,6 @@
 import os
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+os.environ["MLFLOW_ALLOW_FILE_STORE"] = "true"
 import yaml
 from easydict import EasyDict
 import lightning.pytorch as pl
@@ -61,7 +62,7 @@ def build_loaders(configs):
         num_workers=configs.num_dataloader_workers,
         pin_memory=False,
         collate_fn=change_detection_collate_fn,
-        persistent_workers=True,
+        persistent_workers=False,
     )
     val_loader = DataLoader(
         val_dataset,
@@ -70,7 +71,7 @@ def build_loaders(configs):
         num_workers=configs.num_dataloader_workers,
         pin_memory=False,
         collate_fn=change_detection_collate_fn,
-        persistent_workers=True,
+        persistent_workers=False,
     )
     return train_loader, val_loader
 
@@ -88,13 +89,24 @@ def train():
         configs, 
         intraclasse=configs.intraclasse, 
         load_weights_from=configs.load_weights_from)
-    
-    # Initialize the MLflow Logger
-    mlf_logger = MLFlowLogger(
-        experiment_name="Change_Detection_Experiment",
-        tracking_uri="sqlite:////mnt/common/hdd/home/SImany/panoramax-innovation/mlflow.db",
-        log_model="all",
-    )
+
+    # Paste MLflow Run ID here to append to the exact same graphs
+    # If set to None, MLflow will create a brand new run.
+    PREVIOUS_RUN_ID = configs.mlflow_previous_run_id 
+    if PREVIOUS_RUN_ID:    
+        print(f"[INFO] Continuing training from previous MLflow run: {PREVIOUS_RUN_ID}")
+        mlf_logger = MLFlowLogger(
+            experiment_name="Change_Detection_Experiment",
+            tracking_uri="file:/mnt/common/hdd/home/SImany/panoramax-innovation/mlruns",
+            log_model="all",
+            run_id=PREVIOUS_RUN_ID # Appends data to existing run if provided
+        )
+    else:
+        mlf_logger = MLFlowLogger(
+            experiment_name="Change_Detection_Experiment",
+            tracking_uri="file:/mnt/common/hdd/home/SImany/panoramax-innovation/mlruns",
+            log_model="all"
+        )
 
     callbacks = [
         ModelCheckpoint(
@@ -105,6 +117,8 @@ def train():
             save_top_k=3,
             save_last=True,
             verbose=True,
+            auto_insert_metric_name=False,
+            enable_version_counter=False,
         ),
         ModelCheckpoint(
             dirpath=f"{configs.output_dir}/checkpoints",
@@ -113,6 +127,8 @@ def train():
             mode="min",
             save_top_k=1,
             verbose=True,
+            auto_insert_metric_name=False,
+            enable_version_counter=False,
         ),
         LearningRateMonitor(logging_interval="epoch"),
         ImagePredictionLogger(output_dir=configs.output_dir),
@@ -130,7 +146,7 @@ def train():
         logger=mlf_logger,
         log_every_n_steps=5,
         gradient_clip_val=1.0, # Helps catch NaNs early
-        num_sanity_val_steps=1,
+        num_sanity_val_steps=0,
         # val_check_interval=0.5,
         limit_train_batches=configs.limit_train_batches,
         limit_val_batches=configs.limit_val_batches,
@@ -138,9 +154,47 @@ def train():
         strategy=DDPStrategy(find_unused_parameters=True),
     )
 
-    mlf_logger.log_hyperparams(configs)
+    # Find the checkpoint to resume from (set checkpoint_last_name in config to control this)
+    last_checkpoint_path = f"{configs.output_dir}/checkpoints/{configs.checkpoint_last_name}.ckpt"
+    resume_path = last_checkpoint_path if os.path.exists(last_checkpoint_path) else None
+
+    # Log hyperparams only if it's a new run
+    if not PREVIOUS_RUN_ID:
+        mlf_logger.log_hyperparams(configs)
+
+    if resume_path:
+        print(f"\n[INFO] Resuming training automatically from: {resume_path}")
+    else:
+        print("\n[INFO] No previous checkpoint found. Starting fresh training.")
+
     print("Starting training at:", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    trainer.fit(model, train_loader, val_loader)
+    
+    # Pass the ckpt_path into trainer.fit() wrapped in a robust error handler
+    try:
+        if resume_path:
+            print(f"[INFO] Resuming training from checkpoint: {resume_path}")
+            trainer.fit(model, train_loader, val_loader, ckpt_path=resume_path)
+        else:
+            trainer.fit(model, train_loader, val_loader)
+    except Exception as e:
+        print(f"\n[ERROR] Training crashed with error: {e}")
+        # Force MLflow to mark the run as FAILED to prevent zombie runs
+        if mlf_logger.run_id:
+            mlf_logger.experiment.set_terminated(mlf_logger.run_id, status="FAILED")
+        raise e
+    except KeyboardInterrupt:
+        print(f"\n[WARNING] Training manually interrupted by user.")
+        # Force MLflow to mark the run as KILLED
+        if mlf_logger.run_id:
+            mlf_logger.experiment.set_terminated(mlf_logger.run_id, status="KILLED")
+    finally:
+        # Catch-all to ensure the run closes successfully if it naturally finishes
+        if mlf_logger.run_id:
+            run = mlf_logger.experiment.get_run(mlf_logger.run_id)
+            if run.info.status == "RUNNING":
+                mlf_logger.experiment.set_terminated(mlf_logger.run_id, status="FINISHED")
+
+
 
 
 def test(checkpoint_path):
