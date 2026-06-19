@@ -107,7 +107,28 @@ class PLModel(LightningModule):
         pass
 
     def configure_optimizers(self):
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.args.lr, weight_decay=self.args.weight_decay) 
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.args.lr, weight_decay=self.args.weight_decay)
+
+        schedule = getattr(self.args, "lr_schedule", "flat")
+
+        if schedule == "cosine":
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer, T_max=self.args.epochs, eta_min=self.args.lr * 0.01
+            )
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "epoch"}}
+
+        if schedule == "warmup_cosine":
+            warmup_epochs = getattr(self.args, "warmup_epochs", 5)
+            # Linear warmup from lr*0.01 → lr, then cosine decay to lr*0.01
+            def lr_lambda(epoch):
+                if epoch < warmup_epochs:
+                    return 0.01 + 0.99 * epoch / warmup_epochs
+                progress = (epoch - warmup_epochs) / max(1, self.args.epochs - warmup_epochs)
+                return 0.01 + 0.5 * 0.99 * (1 + torch.cos(torch.tensor(torch.pi * progress)).item())
+            scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "epoch"}}
+
+        # "flat" — original behaviour, no scheduler
         return optimizer
     
     def count_trainable_parameters(self):
