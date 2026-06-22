@@ -228,6 +228,7 @@ def test(checkpoint_path):
     trainer = pl.Trainer(
         accelerator="gpu",
         devices=configs.devices,
+        num_nodes=configs.num_nodes,
         precision="bf16-mixed",
         strategy=DDPStrategy(find_unused_parameters=True),
         callbacks=callbacks,
