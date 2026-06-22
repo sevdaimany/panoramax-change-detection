@@ -8,7 +8,6 @@ import torch
 from utils import (
     read_image_as_tensor,
     normalise_image,
-    undo_imagenet_normalization,
     read_image_as_pilrgb
 )
 import time

@@ -5,7 +5,7 @@ import yaml
 from easydict import EasyDict
 import lightning.pytorch as pl
 from training.pl_model import PLModel
-from training.dataset import ChangeDetectionDataset, change_detection_collate_fn, preprocess_dataset
+from training.dataset import ChangeDetectionDataset, change_detection_collate_fn
 from torch.utils.data import DataLoader
 from lightning.pytorch.callbacks import ModelCheckpoint, LearningRateMonitor
 from training.callbacks import (
@@ -13,15 +13,9 @@ from training.callbacks import (
     PrintEpochMetricsCallback,
     SanityCheckCallback,
 )
-from cyws360.correspondence_extractor import CorrespondenceExtractor
-from unidepth.models import UniDepthV2
-from cyws360.registeration_module import FeatureRegisterationModule, estimate_Rt_using_points_panorama
-from cyws360.model import build_model, FeatureBackbone
-import torchvision.utils as vutils
 import os
 import torch
 torch.set_float32_matmul_precision('medium')
-from DAP.test.infer import load_model as DAP_load_model
 from lightning.pytorch.strategies import DDPStrategy
 from datetime import datetime
 import json
