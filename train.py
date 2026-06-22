@@ -204,7 +204,6 @@ def test(checkpoint_path):
     data_path = configs.data_path
     pipeline_poses_dir = configs.pipeline_poses_dir
     city_splits_file = configs.city_splits_file
-    # read city splits from city_splits.json
     with open(city_splits_file, "r") as f:
         city_splits = json.load(f)
 
@@ -212,24 +211,25 @@ def test(checkpoint_path):
         data_path=data_path,
         pipeline_poses_dir=pipeline_poses_dir,
         split_cities=city_splits.get('test'),
+        input_size=tuple(configs.input_size),
     )
     test_loader = DataLoader(
         test_dataset,
         batch_size=configs.batch_size,
         shuffle=False,
-        num_workers=4,
+        num_workers=configs.num_dataloader_workers,
         collate_fn=change_detection_collate_fn,
     )
 
-    # !! Change weights loading path
     model = PLModel(configs, intraclasse=configs.intraclasse, load_weights_from=configs.load_weights_from)
 
-    callbacks = [ ImagePredictionLogger(output_dir=configs.output_dir),
-            DepthAndWarpDebugCallback(output_dir=configs.output_dir, log_freq_epochs=1)]
-            
+    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir)]
+
     trainer = pl.Trainer(
         accelerator="gpu",
         devices=configs.devices,
+        precision="bf16-mixed",
+        strategy=DDPStrategy(find_unused_parameters=True),
         callbacks=callbacks,
     )
     print(f"Testing from checkpoint: {checkpoint_path}")
@@ -242,94 +242,9 @@ def get_easy_dict_from_yaml_file(path_to_yaml_file):
     return EasyDict(yaml_file)
 
 
-def DAP_depth_estimation(cfg):
-    config_path = cfg.dap_config_path
-    with open(config_path, "r") as f:
-        config = yaml.load(f, Loader=yaml.FullLoader)
-        print("DAP Config loaded.")
-
-    config["load_weights_dir"] = cfg.dap_load_weights_dir
-    model, _ = DAP_load_model(config)
-    return model
-    
-
-def prepare_data():
-    config_file = "config.yml"
-    configs = get_easy_dict_from_yaml_file(config_file)
-    pl.seed_everything(configs.seed)
-    print_config(configs)    
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    feature_extraction_model = build_model(configs)   
-    feature_backbone = FeatureBackbone(configs, feature_extraction_model) 
-    feature_backbone = feature_backbone.to(device)
-    feature_backbone.eval()
-
-
-    print(f"[INFO] Preparing data with matching model: {configs.matching_model} and depth model: {configs.depth_model}...")
-    correspondence_extractor = CorrespondenceExtractor(matching_model=configs.matching_model, use_magsac=configs.use_magsac)
-    if configs.depth_model == "unidepth":
-        depth_predictor = UniDepthV2.from_pretrained("lpiccinelli/unidepth-v2-vitl14")
-    elif configs.depth_model == "dap":
-        depth_predictor = DAP_depth_estimation(configs)
-
-    # preprocess_dataset(configs=configs, correspondence_extractor=correspondence_extractor, depth_predictor=depth_predictor, feature_backbone=feature_backbone, split="train", save_mask_depth_correspondences=False)  
-    # preprocess_dataset(configs=configs, correspondence_extractor=correspondence_extractor, depth_predictor=depth_predictor, feature_backbone=feature_backbone, split="val", save_mask_depth_correspondences=True)     
-    preprocess_dataset(configs=configs, correspondence_extractor=correspondence_extractor, depth_predictor=depth_predictor, feature_backbone=feature_backbone, split="test", save_mask_depth_correspondences=False)
-
-
-def test_dfrm(pt_file_path, save_name=None):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[INFO] Using device: {device}")
-
-    config_file = "config.yml"
-    args = get_easy_dict_from_yaml_file(config_file)
-
-    print("[INFO] Initializing DFRM module...")
-    dfrm_module = FeatureRegisterationModule(args, intraclasse=False).to(device)
-
-    if not os.path.exists(pt_file_path):
-        raise FileNotFoundError(f"Could not find {pt_file_path}. Did you run preprocessing?")
-        
-    item = torch.load(pt_file_path, map_location=device)
-    # Manually format the single item into a PyTorch "Batch" of size 1
-    batch = {}
-    for k, v in item.items():
-        if torch.is_tensor(v):
-            batch[k] = v.unsqueeze(0).to(device) # Add batch dimension [1, C, H, W]
-        elif isinstance(v, (int, float)):
-            batch[k] = torch.tensor([v], dtype=torch.float32).to(device)
-        else:
-            batch[k] = [v] # Keep strings, None types, and lists inside a list
-
-    print("[INFO] Estimating Transformation Matrix (Rt)...")
-    K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1 = estimate_Rt_using_points_panorama(
-        batch["points1"],
-        batch["points2"],
-        batch["depth1"],
-        batch["depth2"],
-    )
-    
-    print(f"[DEBUG] Rt 1_to_2 Matrix:\n{Rt_1_to_2[0].cpu().numpy()}")
-
-    dfrm_module.warp_and_save_images(batch, K_inv_1, K_inv_2, Rt_1_to_2, Rt_2_to_1, save_name=save_name)
-
-    print(f"\n[SUCCESS] Check the '{args.output_dir}/debug_warped_images' folder!")
-    
 
 if __name__ == "__main__":
 
-    # prepare_data()
-    train()
+    # train()
+    test("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
 
-    # config_file = "config.yml"
-    # args = get_easy_dict_from_yaml_file(config_file)
-    # for idx in range(25):
-    #     pair = f"pair_{idx:05d}"
-    #     save_name = f"{pair}_{args.depth_model}_{args.matching_model}"
-    
-    #     if args.depth_model == "dap" and args.matching_model == "romav2":
-    #         file_name = f"/mnt/common/hdd/home/SImany/panoramax-innovation/training_artifacts_models/precomputed/test/{pair}.pt"
-    #     else:
-    #         file_name = f"/mnt/common/hdd/home/SImany/panoramax-innovation/training_artifacts_models/precomputed/test/{pair}_{args.depth_model}_{args.matching_model}.pt" 
-    #     test_dfrm(file_name, save_name=save_name)
