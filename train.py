@@ -230,6 +230,53 @@ def test(checkpoint_path):
     print(f"Testing from checkpoint: {checkpoint_path}")
     trainer.test(model=model, dataloaders=test_loader, ckpt_path=checkpoint_path)
 
+def test_manual(checkpoint_path=None):
+    """
+    Like test(), but on a manually-annotated dataset that never went through the
+    offline geometry pipeline (see ChangeDetectionDataset dataset_mode="manual_annotated"):
+    poses/depth are generated on the fly and cached under configs.manual_cache_dir.
+
+    checkpoint_path: path to a fine-tuned Lightning .ckpt to load before testing.
+    Pass None (default) to test with the pretrained weights only
+    """
+    config_file = "config.yml"
+    configs = get_easy_dict_from_yaml_file(config_file)
+    pl.seed_everything(configs.seed)
+
+    test_dataset = ChangeDetectionDataset(
+        data_path=configs.manual_data_path,
+        dataset_mode="manual_annotated",
+        manual_cache_dir=configs.manual_cache_dir,
+        geometry_config=configs.geometry,
+        input_size=tuple(configs.input_size),
+    )
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=configs.batch_size,
+        shuffle=False,
+        num_workers=configs.num_dataloader_workers,
+        collate_fn=change_detection_collate_fn,
+    )
+
+    model = PLModel(configs, intraclasse=configs.intraclasse, load_weights_from=configs.load_weights_from)
+
+    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir)]
+
+    trainer = pl.Trainer(
+        accelerator="gpu",
+        devices=configs.devices,
+        num_nodes=configs.num_nodes,
+        precision="bf16-mixed",
+        strategy=DDPStrategy(find_unused_parameters=True),
+        callbacks=callbacks,
+    )
+    if checkpoint_path:
+        print(f"Testing on manually-annotated data from checkpoint: {checkpoint_path}")
+        trainer.test(model=model, dataloaders=test_loader, ckpt_path=checkpoint_path)
+    else:
+        print(f"Testing on manually-annotated data with pretrained weights only: {configs.load_weights_from}")
+        trainer.test(model=model, dataloaders=test_loader)
+
 def get_easy_dict_from_yaml_file(path_to_yaml_file):
     """Reads a yaml and returns it as an easy dict."""
     with open(path_to_yaml_file, "r") as stream:
@@ -241,5 +288,7 @@ def get_easy_dict_from_yaml_file(path_to_yaml_file):
 if __name__ == "__main__":
 
     # train()
-    test("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
+    # test("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
+    # test_manual("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
+    test_manual()  # pretrained weights only (configs.load_weights_from), no fine-tuning
 
