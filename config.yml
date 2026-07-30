@@ -20,7 +20,7 @@ epochs: 50
 lr_schedule: "warmup_cosine"
 warmup_epochs: 5   # only used when lr_schedule is "warmup_cosine"
 devices: 3
-num_nodes: 4
+num_nodes: 2
 mlflow_previous_run_id: null # If you want to continue training from a previous MLflow run, set the run ID here. Otherwise, set to null.
 checkpoint_last_name: "last" # Name for the last checkpoint file (e.g. "last" → last.ckpt).
 
@@ -29,6 +29,19 @@ input_size: [320, 768] # [height, width] - This is the size that images will be 
 data_path: "/mnt/stores/store-DAI/pocs/simany/pipeline3/pipeline_data/"
 pipeline_poses_dir: "/mnt/stores/store-DAI/pocs/simany/pipeline2/pipeline_data/"
 city_splits_file: "city_splits.json" # JSON file containing the city splits for training and testing
+
+# Used by test_manual() in train.py -- data_path/images/*.jpg + data_path/labels/<class>/SegmentationClass/*.png.
+manual_data_path: "/mnt/stores/store-DAI/pocs/simany/cvat_upload/"
+manual_cache_dir: "/mnt/stores/store-DAI/pocs/simany/cvat_upload/geometry_cache"
+
+# Config for the on-the-fly geometry pipeline (dataset_mode="manual_annotated" only)
+geometry:
+  input_size: [1536, 640]  # panorama [width, height] for the geometry pipeline -- unrelated to input_size above
+  mapanything_model_name: "facebook/map-anything"
+  face_size: 518
+  translation_tolerance: 3
+  fov_degrees: 90.0
+  num_views: 8
 
 
 intraclasse: False
