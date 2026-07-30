@@ -88,9 +88,51 @@ class ImagePredictionLogger(Callback):
         if batch_idx < 5:  # Save first 5 batches of validation
             self._save_grid(trainer, batch, outputs, batch_idx, "val", pl_module.current_epoch)
 
+    def _save_all_in_batch(self, trainer, batch, outputs, batch_idx, phase):
+        """Like _save_grid, but saves every sample in the batch instead of just index 0
+        and doesn't cap the number of batches -- used for test so a full run's worth of
+        predictions can be reviewed, not just a small preview."""
+        if not outputs or "preds1" not in outputs:
+            return
+
+        image1 = batch.get("image1", None)
+        image2 = batch.get("image2", None)
+        if image1 is None or image2 is None:
+            return
+
+        batch_size = image1.shape[0]
+        phase_dir = os.path.join(self.vis_dir, phase)
+        os.makedirs(phase_dir, exist_ok=True)
+
+        for i in range(batch_size):
+            gt_boxes1 = batch["target_bbox_1"][i]
+            gt_boxes2 = batch["target_bbox_2"][i]
+            preds1 = outputs["preds1"][i]
+            preds2 = outputs["preds2"][i]
+
+            vis_img1 = self._draw_boxes(image1[i], gt_boxes1, preds1["boxes"], preds1["scores"])
+            vis_img2 = self._draw_boxes(image2[i], gt_boxes2, preds2["boxes"], preds2["scores"])
+            grid = vutils.make_grid([vis_img1, vis_img2], nrow=2, padding=4, pad_value=0.8)
+
+            # Manual-annotated samples carry location_id/class_name; regular pipeline
+            # samples carry city/seq_id instead -- key the filename off whichever is there.
+            if "location_id" in batch:
+                sample_key = f"{batch['location_id'][i]}_{batch['class_name'][i]}"
+            else:
+                sample_key = f"{batch['city'][i]}_{batch['seq_id'][i]}"
+            fname = os.path.join(phase_dir, f"{sample_key}_b{batch_idx:04d}_i{i}.png")
+
+            vutils.save_image(grid, fname)
+
+            if trainer.logger and isinstance(trainer.logger, MLFlowLogger):
+                trainer.logger.experiment.log_artifact(
+                    run_id=trainer.logger.run_id,
+                    local_path=fname,
+                    artifact_path=f"visualizations/{phase}"
+                )
+
     def on_test_batch_end(self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0):
-        if batch_idx < 10:  # Save first 10 batches of test
-            self._save_grid(trainer, batch, outputs, batch_idx, "test", pl_module.current_epoch)
+        self._save_all_in_batch(trainer, batch, outputs, batch_idx, "test")
 
             
 
