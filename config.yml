@@ -45,7 +45,7 @@ geometry:
 
 
 intraclasse: False
-use_dinov3: True
+use_dinov3: True # if testing pretrained weights should change it to False
 panorama_mode: True
 run_debug_saving_warped_images: False
 
