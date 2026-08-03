@@ -125,7 +125,7 @@ def train():
             enable_version_counter=False,
         ),
         LearningRateMonitor(logging_interval="epoch"),
-        ImagePredictionLogger(output_dir=configs.output_dir),
+        ImagePredictionLogger(output_dir=configs.output_dir, score_threshold=getattr(configs, "score_threshold", 0.3)),
         PrintEpochMetricsCallback(),
         # SanityCheckCallback(output_dir=configs.output_dir),
     ]
@@ -217,14 +217,14 @@ def test(checkpoint_path):
 
     model = PLModel(configs, intraclasse=configs.intraclasse, load_weights_from=configs.load_weights_from)
 
-    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir)]
+    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir, score_threshold=getattr(configs, "score_threshold", 0.3))]
 
+    # Single device, no DDP
     trainer = pl.Trainer(
         accelerator="gpu",
-        devices=configs.devices,
-        num_nodes=configs.num_nodes,
+        devices=1,
+        num_nodes=1,
         precision="bf16-mixed",
-        strategy=DDPStrategy(find_unused_parameters=True),
         callbacks=callbacks,
     )
     print(f"Testing from checkpoint: {checkpoint_path}")
@@ -260,14 +260,14 @@ def test_manual(checkpoint_path=None):
 
     model = PLModel(configs, intraclasse=configs.intraclasse, load_weights_from=configs.load_weights_from)
 
-    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir)]
+    callbacks = [ImagePredictionLogger(output_dir=configs.output_dir, score_threshold=getattr(configs, "score_threshold", 0.3))]
 
+    # Single device, no DDP: this dataset is tiny (a few samples)
     trainer = pl.Trainer(
         accelerator="gpu",
-        devices=configs.devices,
-        num_nodes=configs.num_nodes,
+        devices=1,
+        num_nodes=1,
         precision="bf16-mixed",
-        strategy=DDPStrategy(find_unused_parameters=True),
         callbacks=callbacks,
     )
     if checkpoint_path:
@@ -289,6 +289,6 @@ if __name__ == "__main__":
 
     # train()
     # test("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
-    # test_manual("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
-    test_manual()  # pretrained weights only (configs.load_weights_from), no fine-tuning
+    test_manual("training_artifacts_splited_cities_warmup/checkpoints/epoch47-val_mAP0.188.ckpt")
+    # test_manual()  # pretrained weights only (configs.load_weights_from), no fine-tuning
 
