@@ -44,6 +44,8 @@ geometry:
   num_views: 8
 
 
+score_threshold: 0.3 # min confidence for a predicted box to be kept (see PLModel._decode_predictions)
+
 intraclasse: False
 use_dinov3: True # if testing pretrained weights should change it to False
 panorama_mode: True
