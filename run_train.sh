@@ -1,9 +1,9 @@
 #!/bin/bash
 #SBATCH --job-name=cyws360
 #SBATCH --partition=jean-zellou
-#SBATCH --nodes=2
-#SBATCH --ntasks-per-node=3
-#SBATCH --gres=gpu:3
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=256G
 #SBATCH --time=0
